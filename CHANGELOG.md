@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-01
+
 ### Added
 - **Select and copy several rows.** In result grids, Shift-click or Shift+arrows extend the selection to a range of
   cells, or of whole rows from the row numbers; `Cmd/Ctrl+A` selects every row. `Cmd/Ctrl+C` copies the range as
@@ -282,7 +284,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/julioczn/graphite/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/julioczn/graphite/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/julioczn/graphite/releases/tag/v0.16.0
 [0.15.0]: https://github.com/julioczn/graphite/releases/tag/v0.15.0
