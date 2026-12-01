@@ -37,6 +37,8 @@
 - **Table browser**: pagination, sorting, `WHERE` filter, structure tab (columns, indexes, DDL).
 - **Inline editing** of tables and query results (when the primary key is in the result), applied in a single
   transaction. Right-click actions on cells, headers and rows: copy as value / JSON / `INSERT`, set `NULL`, filter by value…
+  Shift-click or Shift+arrows select a range of cells, or of rows from the row numbers; `Cmd/Ctrl+C` copies it as
+  tab-separated text that pastes straight into a spreadsheet.
 - **Generate SQL** from any table: `SELECT`, `SELECT` with `JOIN`s following the foreign keys, `INSERT`, `UPDATE`, `DELETE`.
 - **Auto-commit or manual transactions** per connection, with commit/rollback (PostgreSQL uses savepoints so one error
   doesn't abort the transaction).
@@ -207,7 +209,7 @@ you had before is in the first one.
 - **Import from other tools**: Graphite finds the connections saved by DBeaver, DataGrip / IntelliJ, Beekeeper Studio,
   TablePlus, pgAdmin 4, MySQL Workbench, Sequel Ace / Sequel Pro, DbGate, MongoDB Compass, RedisInsight and VS Code
   SQLTools / Azure Data Studio on this machine, or reads a file you pick (also Navicat `.ncx` and HeidiSQL exported
-  settings). Pick which connections to bring, into the current workspace or a new one. Saved passwords come along
+  settings). Every DBeaver project counts, including ones kept outside its workspace folder. Pick which connections to bring, into the current workspace or a new one. Saved passwords come along
   when the tool keeps them in its own files (DBeaver, Beekeeper, DbGate, Navicat, HeidiSQL); those in the system
   keychain stay there. DBeaver scripts and Beekeeper favorites become saved queries. SSH tunnels aren't supported yet
   and are flagged.

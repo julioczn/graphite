@@ -1,7 +1,7 @@
 <script setup>
 // Virtualised result grid: only the visible rows are in the DOM, so a few
-// thousand rows scroll smoothly. Supports keyboard navigation, copy, column
-// resize, header sorting, (optionally) staged cell edits / row deletes and a
+// thousand rows scroll smoothly. Supports keyboard navigation, Shift-range
+// selection and copy, column resize, header sorting, (optionally) staged cell edits / row deletes and a
 // right-click menu for cells, headers and row numbers.
 import { ref, reactive, computed, watch, nextTick } from 'vue'
 import Icon from './Icon.vue'
@@ -41,7 +41,9 @@ const OVERSCAN = 12
 const scroller = ref(null)
 const scrollTop = ref(0)
 const viewH = ref(600)
-const sel = reactive({ r: -1, c: -1, row: false })
+// (r, c) is the active cell; (ar, ac) the anchor a Shift-click or Shift+arrow
+// extends from. row: whole rows (picked on the row numbers).
+const sel = reactive({ r: -1, c: -1, row: false, ar: -1, ac: -1 })
 const editing = ref(null) // { r, c, value }
 let editInput = null
 const widths = ref([])
@@ -60,7 +62,7 @@ watch(() => props.fields, () => {
     }
     return Math.min(380, Math.max(72, max * 7.4 + 26))
   })
-  sel.r = sel.c = -1
+  sel.r = sel.c = sel.ar = sel.ac = -1
   editing.value = null
   if (scroller.value) scroller.value.scrollTop = 0
 }, { immediate: true })
@@ -89,11 +91,47 @@ function display(v) {
   return s.length > 300 ? s.slice(0, 300) + '…' : s
 }
 
-function select(r, c, row = false) {
+// extend: keep the anchor (Shift). Shift on a row number turns a cell range
+// into whole rows.
+function select(r, c, row = false, extend = false) {
+  if (extend && sel.r >= 0) {
+    if (row) sel.row = true
+  } else {
+    sel.ar = r
+    sel.ac = c
+    sel.row = row
+  }
   sel.r = r
   sel.c = c
-  sel.row = row
   scroller.value?.focus({ preventScroll: true })
+}
+
+// The selected rectangle, clamped to the data.
+const box = computed(() => {
+  const last = props.rows.length - 1
+  const r0 = Math.max(0, Math.min(sel.ar, sel.r))
+  const r1 = Math.min(last, Math.max(sel.ar, sel.r))
+  const all = sel.row || sel.c < 0
+  return {
+    r0, r1,
+    c0: all ? 0 : Math.min(sel.ac, sel.c),
+    c1: all ? props.fields.length - 1 : Math.max(sel.ac, sel.c),
+  }
+})
+const multi = computed(() => sel.r >= 0 && (sel.ar !== sel.r || (!sel.row && sel.ac !== sel.c)))
+const inRows = (r) => sel.r >= 0 && r >= box.value.r0 && r <= box.value.r1
+const inBox = (r, c) => inRows(r) && c >= box.value.c0 && c <= box.value.c1
+
+function onCellDown(e, r, c) {
+  if (e.button !== 0) return
+  if (e.shiftKey) e.preventDefault() // no text selection
+  select(r, c, false, e.shiftKey)
+}
+function onNumClick(e, r) {
+  select(r, -1, true, e.shiftKey)
+}
+function onNumDown(e) {
+  if (e.shiftKey) e.preventDefault()
 }
 
 function ensureVisible() {
@@ -146,7 +184,38 @@ async function copy(text, done) {
 // --- right-click menu -------------------------------------------------------
 const menu = ref(null)
 const isBinary = (c) => props.binary.includes(c)
-const rowTsv = (r) => props.fields.map((_, c) => value(r, c) ?? '').join('\t')
+// One spreadsheet cell: values with tabs, line breaks or quotes are quoted the
+// way Excel / Sheets read them back.
+const tsvCell = (v) => {
+  const s = String(v ?? '')
+  return /[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+const rowTsv = (r) => props.fields.map((_, c) => tsvCell(value(r, c))).join('\t')
+
+// The selection as rows of columns.
+function boxCols() {
+  const { c0, c1 } = box.value
+  return Array.from({ length: c1 - c0 + 1 }, (_, i) => c0 + i)
+}
+function boxRows() {
+  const { r0, r1 } = box.value
+  return Array.from({ length: r1 - r0 + 1 }, (_, i) => r0 + i)
+}
+function selectionTsv(headers = false) {
+  const cols = boxCols()
+  const lines = boxRows().map((r) => cols.map((c) => tsvCell(value(r, c))).join('\t'))
+  if (headers) lines.unshift(cols.map((c) => tsvCell(props.fields[c])).join('\t'))
+  return lines.join('\n')
+}
+const selectionJson = () => {
+  const cols = boxCols()
+  return JSON.stringify(boxRows().map((r) => Object.fromEntries(cols.map((c) => [props.fields[c], value(r, c)]))), null, 2)
+}
+function selectionInsert() {
+  const cols = boxCols().filter((c) => !isBinary(c))
+  return boxRows().map((r) => insertSql(props.insertTarget, cols.map((c) => props.fields[c]), cols.map((c) => value(r, c)))).join('\n')
+}
+const copiedRows = (n) => t('{n} linha copiada|{n} linhas copiadas', { n })
 const rowJson = (r) => JSON.stringify(Object.fromEntries(props.fields.map((f, c) => [f, value(r, c)])), null, 2)
 function rowInsert(r) {
   const cols = props.fields.map((_, c) => c).filter((c) => !isBinary(c))
@@ -166,6 +235,27 @@ function rowItems(r) {
   ]
 }
 
+function selectionItems() {
+  const n = box.value.r1 - box.value.r0 + 1
+  return [
+    { label: t('Copiar seleção'), icon: 'copy', hint: shortcut('mod', 'c'), run: () => copy(selectionTsv(), copiedRows(n)) },
+    { label: t('Copiar seleção com nomes das colunas'), icon: 'copy', run: () => copy(selectionTsv(true), copiedRows(n)) },
+    { label: t('Copiar seleção como JSON'), icon: 'code', run: () => copy(selectionJson(), t('JSON copiado')) },
+    props.insertTarget && { label: t('Copiar seleção como INSERT'), icon: 'code', run: () => copy(selectionInsert(), t('INSERT copiado')) },
+  ]
+}
+
+// Marks every selected row for deletion, or unmarks them when all already are.
+function deleteRowsItem() {
+  if (!props.editable || !props.canDelete || !sel.row) return null
+  const rows = boxRows()
+  const all = rows.every((r) => props.deleted[r])
+  const run = () => rows.forEach((r) => !!props.deleted[r] === all && emit('toggleDelete', r))
+  return all
+    ? { label: t('Desmarcar exclusão de {n} linhas', { n: rows.length }), icon: 'undo', run }
+    : { label: t('Marcar {n} linhas para exclusão', { n: rows.length }), icon: 'trash', danger: true, hint: key('del'), run }
+}
+
 function deleteItem(r) {
   if (!props.editable || !props.canDelete) return null
   return props.deleted[r]
@@ -176,6 +266,10 @@ function deleteItem(r) {
 function openCellMenu(e, r, c) {
   if (editing.value?.r === r && editing.value?.c === c) return // native menu inside the editor
   e.preventDefault()
+  if (multi.value && inBox(r, c)) {
+    menu.value = { x: e.clientX, y: e.clientY, items: [...selectionItems(), { sep: true }, deleteRowsItem()] }
+    return
+  }
   select(r, c)
   const v = value(r, c)
   const orig = props.rows[r][c]
@@ -205,6 +299,11 @@ function openCellMenu(e, r, c) {
 
 function openRowMenu(e, r) {
   e.preventDefault()
+  if (multi.value && inRows(r)) {
+    sel.row = true
+    menu.value = { x: e.clientX, y: e.clientY, items: [...selectionItems(), { sep: true }, deleteRowsItem()] }
+    return
+  }
   select(r, -1, true)
   menu.value = { x: e.clientX, y: e.clientY, items: [...rowItems(r), { sep: true }, deleteItem(r)] }
 }
@@ -252,23 +351,37 @@ function onKey(e) {
   const cols = props.fields.length
   if (!rows) return
   const mod = e.ctrlKey || e.metaKey
-  const move = (dr, dc) => {
+  // extend (Shift): the anchor stays and whole-row selections stay rows.
+  const move = (dr, dc, extend = false) => {
     e.preventDefault()
-    sel.row = false
-    sel.r = Math.min(rows - 1, Math.max(0, (sel.r < 0 ? 0 : sel.r) + dr))
-    sel.c = Math.min(cols - 1, Math.max(0, (sel.c < 0 ? 0 : sel.c) + dc))
+    const start = sel.r < 0
+    const r = Math.min(rows - 1, Math.max(0, (start ? 0 : sel.r) + dr))
+    if (extend && !start && sel.row) {
+      sel.r = r
+    } else {
+      const c = Math.min(cols - 1, Math.max(0, (sel.c < 0 ? 0 : sel.c) + dc))
+      if (extend && !start) {
+        sel.r = r
+        sel.c = c
+      } else {
+        sel.row = false
+        sel.r = sel.ar = r
+        sel.c = sel.ac = c
+      }
+    }
     ensureVisible()
   }
+  const shift = e.shiftKey
   switch (isDeleteKey(e) ? 'Delete' : e.key) {
-    case 'ArrowDown': return move(1, 0)
-    case 'ArrowUp': return move(-1, 0)
-    case 'ArrowLeft': return move(0, -1)
-    case 'ArrowRight': return move(0, 1)
-    case 'Tab': return move(0, e.shiftKey ? -1 : 1)
-    case 'PageDown': return move(Math.floor(viewH.value / RH) - 1, 0)
-    case 'PageUp': return move(-Math.floor(viewH.value / RH) + 1, 0)
-    case 'Home': return mod ? move(-rows, 0) : move(0, -cols)
-    case 'End': return mod ? move(rows, 0) : move(0, cols)
+    case 'ArrowDown': return move(1, 0, shift)
+    case 'ArrowUp': return move(-1, 0, shift)
+    case 'ArrowLeft': return move(0, -1, shift)
+    case 'ArrowRight': return move(0, 1, shift)
+    case 'Tab': return move(0, shift ? -1 : 1)
+    case 'PageDown': return move(Math.floor(viewH.value / RH) - 1, 0, shift)
+    case 'PageUp': return move(-Math.floor(viewH.value / RH) + 1, 0, shift)
+    case 'Home': return mod ? move(-rows, 0, shift) : move(0, -cols, shift)
+    case 'End': return mod ? move(rows, 0, shift) : move(0, cols, shift)
     case 'Enter':
     case 'F2':
       if (sel.r >= 0 && sel.c >= 0 && !sel.row) { e.preventDefault(); startEdit(sel.r, sel.c) }
@@ -276,16 +389,25 @@ function onKey(e) {
     case 'Delete':
       if (!props.editable || sel.r < 0) return
       e.preventDefault()
-      if (sel.row) props.canDelete && emit('toggleDelete', sel.r)
+      if (sel.row) props.canDelete && deleteRowsItem()?.run()
       else if (cellEditable(sel.r, sel.c)) emit('edit', sel.r, sel.c, null)
       return
     case 'Escape':
-      sel.r = sel.c = -1
+      sel.r = sel.c = sel.ar = sel.ac = -1
       return
+  }
+  if (mod && e.key.toLowerCase() === 'a') {
+    e.preventDefault()
+    sel.row = true
+    sel.ar = 0
+    sel.ac = sel.c = -1
+    sel.r = rows - 1
+    return
   }
   if (mod && e.key.toLowerCase() === 'c' && sel.r >= 0) {
     e.preventDefault()
-    if (sel.row || sel.c < 0) copy(rowTsv(sel.r))
+    if (multi.value) copy(selectionTsv(), copiedRows(box.value.r1 - box.value.r0 + 1))
+    else if (sel.row || sel.c < 0) copy(rowTsv(sel.r))
     else copy(String(value(sel.r, sel.c) ?? ''))
   }
 }
@@ -304,7 +426,8 @@ function startResize(e, c) {
 
 function cellClass(r, c, v) {
   return {
-    sel: !sel.row && sel.r === r && sel.c === c,
+    sel: !sel.row && inBox(r, c),
+    cur: !sel.row && sel.r === r && sel.c === c,
     null: v === null,
     n: typeof v === 'number',
     edited: `${r}:${c}` in props.edits,
@@ -339,10 +462,10 @@ defineExpose({ focus: () => scroller.value?.focus() })
       </thead>
       <tbody>
         <tr v-if="range.start" :style="{ height: range.start * RH + 'px' }" class="spacer"><td :colspan="fields.length + 1" /></tr>
-        <tr v-for="(row, i) in visible" :key="range.start + i" :class="{ deleted: deleted[range.start + i], selrow: sel.row && sel.r === range.start + i }">
-          <td class="num" @click="select(range.start + i, -1, true)" @contextmenu="openRowMenu($event, range.start + i)">{{ offset + range.start + i + 1 }}</td>
+        <tr v-for="(row, i) in visible" :key="range.start + i" :class="{ deleted: deleted[range.start + i], selrow: sel.row && inRows(range.start + i) }">
+          <td class="num" @mousedown="onNumDown" @click="onNumClick($event, range.start + i)" @contextmenu="openRowMenu($event, range.start + i)">{{ offset + range.start + i + 1 }}</td>
           <td v-for="(_, c) in fields" :key="c" :class="cellClass(range.start + i, c, value(range.start + i, c))"
-              @mousedown="select(range.start + i, c)" @dblclick="startEdit(range.start + i, c)"
+              @mousedown="onCellDown($event, range.start + i, c)" @dblclick="startEdit(range.start + i, c)"
               @contextmenu="openCellMenu($event, range.start + i, c)">
             <input v-if="editing && editing.r === range.start + i && editing.c === c" :ref="(el) => el && (editInput = el)"
                    v-model="editing.value" class="cell-input" spellcheck="false"
@@ -413,6 +536,8 @@ tr:hover td:not(.num) { background: rgba(255, 255, 255, 0.025); }
 tr.selrow td { background: var(--sel-2) !important; }
 tr.selrow td.num { color: var(--fg); box-shadow: inset 2px 0 0 var(--fg-2); }
 td.sel { background: var(--sel-2) !important; box-shadow: inset 0 0 0 1px var(--fg-3); }
+td.sel:not(.cur) { box-shadow: none; }
+td.cur { box-shadow: inset 0 0 0 1px var(--fg-2); }
 td.edited { background: var(--surface-5); color: #fff; font-weight: 600; }
 tr.deleted td:not(.num) { color: var(--fg-4); text-decoration: line-through; background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255,255,255,0.03) 6px 12px); }
 .spacer td { padding: 0; border: 0; }

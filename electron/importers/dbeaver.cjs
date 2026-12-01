@@ -5,6 +5,7 @@
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const crypto = require("node:crypto");
+const { fileURLToPath } = require("node:url");
 const { HOME, APPDATA, XDG_DATA, exists, isDir, subdirs, readJson, makeConn, fromUrl, str, t } = require("./common.cjs");
 
 const KEY = Buffer.from("babb4a9f774ab853c96c2d653dfe544a", "hex");
@@ -46,6 +47,52 @@ async function workspaces() {
   const out = [];
   for (const r of roots) if (await isDir(r)) out.push(r);
   return out;
+}
+
+// Every project of a workspace. Projects normally live inside it, but one
+// created with a custom location or imported from elsewhere stays where it is:
+// Eclipse records that place in .metadata/.plugins/org.eclipse.core.resources/
+// .projects/<name>/.location, a binary file whose location is a Java UTF
+// string (2-byte length, then "URI//file:/…").
+async function projects(ws) {
+  const out = (await subdirs(ws)).filter((d) => path.basename(d) !== ".metadata");
+  const meta = path.join(ws, ".metadata", ".plugins", "org.eclipse.core.resources", ".projects");
+  for (const p of await subdirs(meta)) {
+    const dir = await linkedLocation(path.join(p, ".location"));
+    if (dir) out.push(dir);
+  }
+  return out;
+}
+
+async function linkedLocation(file) {
+  let buf;
+  try {
+    buf = await fs.readFile(file);
+  } catch {
+    return null;
+  }
+  const at = buf.indexOf("URI//");
+  if (at < 2) return null;
+  const uri = buf.subarray(at + 5, at + buf.readUInt16BE(at - 2)).toString("utf8");
+  try {
+    return uri.startsWith("file:") ? fileURLToPath(uri) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The project's main data-sources file: data-sources.json, or else the first
+// data-sources-*.json (DBeaver splits a project's connections across them).
+async function sourcesFile(project) {
+  const dir = path.join(project, ".dbeaver");
+  let names = [];
+  try {
+    names = (await fs.readdir(dir)).filter((f) => /^data-sources.*\.json$/.test(f)).sort();
+  } catch {
+    return null;
+  }
+  if (!names.length) return null;
+  return path.join(dir, names.includes("data-sources.json") ? "data-sources.json" : names[0]);
 }
 
 // Scripts → saved queries (bounded: a few hundred small files).
@@ -163,7 +210,10 @@ async function readSources(file) {
   }
   if (!recognized) throw new Error(t("Este arquivo não parece ser do DBeaver."));
   const warnings = anyCreds ? [] : [t("Sem o credentials-config.json ao lado, usuários e senhas não vêm junto.")];
-  return { connections, queries: inProject ? await scripts(path.dirname(meta)) : [], warnings };
+  // Projects other than the default one are told apart by name.
+  const project = inProject ? path.basename(path.dirname(meta)) : "";
+  const label = project && project !== "General" ? `DBeaver · ${project}` : undefined;
+  return { label, connections, queries: inProject ? await scripts(path.dirname(meta)) : [], warnings };
 }
 
 module.exports = {
@@ -173,9 +223,9 @@ module.exports = {
   async candidates() {
     const out = [];
     for (const ws of await workspaces()) {
-      for (const proj of await subdirs(ws)) {
-        const f = path.join(proj, ".dbeaver", "data-sources.json");
-        if (await exists(f)) out.push(f);
+      for (const proj of await projects(ws)) {
+        const f = await sourcesFile(proj);
+        if (f) out.push(f);
       }
     }
     return out;
@@ -184,3 +234,4 @@ module.exports = {
   read: readSources,
 };
 module.exports.decryptCredentials = decryptCredentials;
+module.exports.linkedLocation = linkedLocation;
