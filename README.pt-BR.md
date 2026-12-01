@@ -37,7 +37,8 @@
 - **Navegação de tabelas**: paginação, ordenação, filtro `WHERE`, aba de estrutura (colunas, índices, DDL).
 - **Edição inline** de tabelas e de resultados de consulta (quando a chave primária está no resultado), gravada numa
   única transação. Botão direito em células, cabeçalhos e linhas: copiar como valor / JSON / `INSERT`, definir `NULL`,
-  filtrar pelo valor…
+  filtrar pelo valor… Shift+clique ou Shift+setas selecionam um intervalo de células, ou de linhas pelos números das
+  linhas; `Cmd/Ctrl+C` copia como texto separado por tabs, que cola direto numa planilha.
 - **Gerar SQL** de qualquer tabela: `SELECT`, `SELECT` com `JOIN`s seguindo as FKs, `INSERT`, `UPDATE`, `DELETE`.
 - **Auto-commit ou transação manual** por conexão, com commit/rollback (no PostgreSQL cada instrução roda num
   savepoint, então um erro não derruba a transação).
@@ -211,7 +212,8 @@ o que você já tinha está no primeiro.
 - **Importar de outras ferramentas**: o Graphite encontra as conexões salvas no DBeaver, DataGrip / IntelliJ,
   Beekeeper Studio, TablePlus, pgAdmin 4, MySQL Workbench, Sequel Ace / Sequel Pro, DbGate, MongoDB Compass,
   RedisInsight e VS Code SQLTools / Azure Data Studio deste computador, ou lê um arquivo que você escolher (também
-  Navicat `.ncx` e configurações exportadas do HeidiSQL). Você escolhe quais conexões trazer, para o workspace atual
+  Navicat `.ncx` e configurações exportadas do HeidiSQL). Todos os projetos do DBeaver entram, inclusive os guardados
+  fora da pasta do workspace. Você escolhe quais conexões trazer, para o workspace atual
   ou um novo. As senhas salvas vêm junto quando a ferramenta as guarda nos próprios arquivos (DBeaver, Beekeeper,
   DbGate, Navicat, HeidiSQL); as que estão no chaveiro do sistema ficam lá. Scripts do DBeaver e favoritas do
   Beekeeper viram consultas salvas. Túneis SSH ainda não são suportados e aparecem sinalizados.

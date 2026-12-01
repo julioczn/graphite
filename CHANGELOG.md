@@ -5,6 +5,18 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Select and copy several rows.** In result grids, Shift-click or Shift+arrows extend the selection to a range of
+  cells, or of whole rows from the row numbers; `Cmd/Ctrl+A` selects every row. `Cmd/Ctrl+C` copies the range as
+  tab-separated text (values with tabs, line breaks or quotes are quoted, so it pastes cleanly into a spreadsheet), and
+  the right-click menu copies it with column names, as JSON or as `INSERT`s. `Delete` marks or unmarks all selected
+  rows.
+
+### Fixed
+- **DBeaver import found only some projects.** Projects created with a custom location or imported from another
+  folder are now read too, as are projects whose connections are only in `data-sources-*.json`. Projects other than
+  `General` show up under their own name.
+
 ## [0.17.0] - 2026-11-26
 
 ### Added
