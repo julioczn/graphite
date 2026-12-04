@@ -200,6 +200,7 @@ class PostgresDriver {
     const r = await this.client.query(
       `select c.column_name as name,
               case when c.data_type = 'USER-DEFINED' then c.udt_name
+                   when c.data_type = 'ARRAY' then substr(c.udt_name, 2) || '[]'
                    when c.character_maximum_length is not null
                      then c.data_type || '(' || c.character_maximum_length || ')'
                    else c.data_type end as type,

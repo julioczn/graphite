@@ -11,9 +11,18 @@ const { backup } = require("./lib/dump.cjs");
 const { restore } = require("./lib/restore.cjs");
 const { exportData } = require("./lib/exporter.cjs");
 const aiquery = require("./lib/aiquery.cjs");
+const objects = require("./lib/objects.cjs");
+const admin = require("./lib/admin.cjs");
+const { explain, canAnalyze } = require("./lib/explain.cjs");
+const importer = require("./lib/importer.cjs");
+const { transfer } = require("./lib/transfer.cjs");
+const mock = require("./lib/mock.cjs");
+const { compareSchemas, compareData } = require("./lib/compare.cjs");
+const ddl = require("../shared/ddl.mjs");
 const i18n = require("../shared/i18n.mjs");
 i18n.setLocale(process.env.GRAPHITE_LOCALE || i18n.DEFAULT_LOCALE);
 const { t } = i18n;
+ddl.useTranslator(t);
 
 const { engineOf } = require("../shared/engines.mjs");
 
@@ -103,6 +112,74 @@ function withJobDriver(sId, fn) {
   };
 }
 
+// Two job connections at once (transfer, compare): source and target.
+async function withTwoJobDrivers(sIdA, sIdB, fn) {
+  const a = await jobDriver(sIdA);
+  try {
+    const b = await jobDriver(sIdB);
+    try {
+      return await fn(a, b);
+    } finally {
+      await b.disconnect();
+    }
+  } finally {
+    await a.disconnect();
+  }
+}
+
+// The admin monitor's own connection (sessions, locks, kill), opened on first
+// use and closed with the session: it answers while the editor's connection
+// is busy, and can cancel that very query.
+async function adminDriver(sId) {
+  const s = session(sId);
+  if (s.admin) return s.admin;
+  s.admin = (async () => {
+    const d = makeDriver(s.driver.sourceConfig || s.driver.config);
+    await d.connect();
+    return d;
+  })();
+  s.admin.catch(() => (s.admin = null));
+  return s.admin;
+}
+
+// The editor connection's id on the server, so the monitor can point at it.
+function selfPid(d) {
+  if (d.dialect === "postgres") return d.client?.processID ?? null;
+  if (d.dialect === "mysql") return d.conn?.threadId ?? null;
+  return null;
+}
+
+// Read-only work on the session's connection: inside a savepoint when a
+// PostgreSQL transaction is open, so an error doesn't abort it.
+const readOnSession = (sId, fn) => {
+  const s = session(sId);
+  return s.guarded(() => fn(s.driver));
+};
+
+// Run fn in a transaction that is always rolled back (EXPLAIN ANALYZE of a
+// write): a savepoint inside an open transaction, else BEGIN … ROLLBACK.
+async function rolledBack(s, fn) {
+  const d = s.driver;
+  if (s.inTx) {
+    if (!d.caps.savepoints && d.dialect !== "mysql" && d.dialect !== "mssql") throw new Error(t("Há uma transação aberta: faça commit ou rollback antes"));
+    const name = "graphite_explain";
+    await d.execute(d.dialect === "mssql" ? `save transaction ${name}` : `savepoint ${name}`);
+    try {
+      return await fn();
+    } finally {
+      await d.execute(d.dialect === "mssql" ? `rollback transaction ${name}` : `rollback to savepoint ${name}`).catch(() => {});
+    }
+  }
+  await d.execute(d.dialect === "mssql" ? "begin transaction" : d.dialect === "mysql" ? "start transaction" : "begin");
+  try {
+    return await fn();
+  } finally {
+    await d.execute(d.dialect === "mssql" ? "rollback transaction" : "rollback").catch(() => {});
+  }
+}
+
+const READ_COMMANDS = new Set(["SELECT", "WITH", "VALUES", "TABLE", "SHOW"]);
+
 // Apply staged edits / deletes. Every change names its own table, so a query
 // result built from a join can write to several tables in one go.
 // change: { kind: 'update', table, schema, pk: {col: val}, column, value }
@@ -153,6 +230,40 @@ function applyChanges(s, changes) {
   );
 }
 
+// ON DELETE of each foreign key (the ER model doesn't carry it).
+const PG_RULE = { a: "NO ACTION", r: "RESTRICT", c: "CASCADE", n: "SET NULL", d: "SET DEFAULT" };
+async function withDeleteRules(d, table, schema, fks) {
+  if (!fks.length) return fks;
+  const rules = new Map();
+  try {
+    if (d.dialect === "postgres") {
+      const r = await d.execute(
+        `select conname, confdeltype from pg_constraint where contype = 'f' and conrelid = (quote_ident($1) || '.' || quote_ident($2))::regclass`,
+        [schema ?? (await d.currentSchema()), table], { raw: true });
+      for (const [name, rule] of r.rows) rules.set(name, PG_RULE[rule]);
+    } else if (d.dialect === "mysql") {
+      const r = await d.execute(
+        "select constraint_name, delete_rule from information_schema.referential_constraints where constraint_schema = coalesce(?, database()) and table_name = ?",
+        [schema ?? null, table], { raw: true });
+      for (const [name, rule] of r.rows) rules.set(name, rule);
+    } else if (d.dialect === "mssql") {
+      const r = await d.execute(
+        "select name, replace(delete_referential_action_desc, '_', ' ') from sys.foreign_keys where parent_object_id = object_id(@p1)",
+        [schema ? `${schema}.${table}` : table], { raw: true });
+      for (const [name, rule] of r.rows) rules.set(name, rule);
+    } else if (d.dialect === "sqlite") {
+      const r = await d.execute(`select "table", "from", on_delete from pragma_foreign_key_list(?)`, [table], { raw: true });
+      for (const fk of fks) {
+        const hit = r.rows.find((x) => x[0] === fk.refTable && fk.columns.includes(x[1]));
+        if (hit) rules.set(fk.name, hit[2]);
+      }
+    }
+  } catch {
+    // Unknown rule: shown as NO ACTION.
+  }
+  return fks.map((f) => ({ ...f, onDelete: rules.get(f.name) || "NO ACTION" }));
+}
+
 const handlers = {
   ...appdb.handlers(db),
 
@@ -200,6 +311,7 @@ const handlers = {
   "conn/close": async ({ sId }) => {
     const s = sessions.get(sId);
     sessions.delete(sId);
+    if (s?.admin) await s.admin.then((d) => d.disconnect()).catch(() => {});
     await s?.driver.disconnect();
   },
 
@@ -228,6 +340,104 @@ const handlers = {
   "conn/schemaMap": ({ sId }) => driver(sId).schemaMap(),
   "conn/createScript": ({ sId, table, schema }) =>
     driver(sId).createScript(table, schema),
+
+  // Everything the table designer needs about one table.
+  "design/model": ({ sId, table, schema }) =>
+    readOnSession(sId, async (d) => {
+      const [columns, indexes, er] = await Promise.all([
+        d.listColumns(table, schema ?? undefined),
+        d.listIndexes(table, schema ?? undefined).catch(() => []),
+        d.erModel(schema ?? (await d.currentSchema())).catch(() => ({ relations: [] })),
+      ]);
+      return {
+        columns,
+        indexes: indexes.filter((i) => !i.primary),
+        pkName: indexes.find((i) => i.primary)?.name ?? null,
+        foreignKeys: await withDeleteRules(d, table, schema, (er.relations || []).filter((r) => r.from.table === table).map((r) => ({ name: r.name, columns: r.from.columns, refTable: r.to.table, refColumns: r.to.columns }))),
+      };
+    }),
+
+  // Functions, procedures, triggers, sequences… (see lib/objects.cjs).
+  "objects/list": ({ sId, schema }) => readOnSession(sId, (d) => objects.list(d, schema ?? null)),
+  "objects/source": ({ sId, obj }) => readOnSession(sId, (d) => objects.source(d, obj)),
+  // Where a name is used: object code in the database, plus saved queries.
+  "objects/usages": async ({ sId, name, schema, workspaceId }) => {
+    const found = await readOnSession(sId, (d) => objects.usages(d, schema ?? null, name)).catch((e) => ({ error: e.message }));
+    const saved = db
+      .prepare(`select id, title, sql from saved_queries where sql like ? ${workspaceId != null ? "and workspace_id = ?" : ""}`)
+      .all(`%${name}%`, ...(workspaceId != null ? [workspaceId] : []))
+      .filter((q) => objects.mentions(q.sql, name))
+      .map((q) => ({ kind: "saved", id: q.id, name: q.title, line: q.sql.split("\n").find((l) => objects.mentions(l, name))?.trim().slice(0, 160) || "" }));
+    return { objects: Array.isArray(found) ? found : [], error: found.error || null, saved };
+  },
+
+  // Server administration (lib/admin.cjs) on the monitor's own connection.
+  "admin/features": ({ sId }) => ({ ...admin.features(driver(sId)), self: selfPid(driver(sId)) }),
+  "admin/sessions": async ({ sId }) => admin.sessions(await adminDriver(sId), { self: selfPid(driver(sId)) }),
+  "admin/locks": async ({ sId }) => admin.locks(await adminDriver(sId)),
+  "admin/kill": async ({ sId, pid, mode }) => admin.kill(await adminDriver(sId), pid, mode),
+  "admin/users": async ({ sId }) => admin.users(await adminDriver(sId)),
+  "admin/grants": async ({ sId, user }) => admin.grants(await adminDriver(sId), user),
+  "admin/stats": async ({ sId }) => admin.stats(await adminDriver(sId)),
+
+  // Query plan as a tree (lib/explain.cjs). ANALYZE runs the statement; a
+  // write is rolled back afterwards.
+  "query/explain": ({ sId, sql, analyze }) => {
+    const s = session(sId);
+    const statements = splitStatements(sql, s.driver.dialect);
+    if (statements.length !== 1) throw new Error(t("Selecione uma única instrução para o EXPLAIN"));
+    const text = statements[0].text;
+    const cmd = commandOf(text);
+    const doAnalyze = !!analyze && canAnalyze(s.driver);
+    return s.lock(async () => {
+      const t0 = performance.now();
+      const run = () => explain(s.driver, text, { analyze: doAnalyze });
+      const plan = doAnalyze && !READ_COMMANDS.has(cmd)
+        ? await rolledBack(s, run)
+        : s.inTx && s.driver.caps.savepoints ? await s.savepoint("graphite_explain", run) : await run();
+      return { ...plan, sql: text, durationMs: Math.round(performance.now() - t0), canAnalyze: canAnalyze(s.driver), rolledBack: doAnalyze && !READ_COMMANDS.has(cmd) };
+    });
+  },
+
+  // Import a file into a table.
+  "import/preview": ({ file, ...opts }) => importer.preview(file, opts),
+  "import/start": async (args, { port }) => {
+    session(args.sId);
+    return startJob(port, { kind: "import", title: t("Importar {file} em {table}", { file: path.basename(args.file), table: args.table }) },
+      withJobDriver(args.sId, (d, job) => importer.importFile(d, args, job)));
+  },
+
+  // Copy tables / a query from this connection to another open one.
+  "transfer/start": async (args, { port }) => {
+    session(args.sId);
+    session(args.targetSId);
+    const n = args.items.length;
+    return startJob(port, { kind: "transfer", title: n === 1 ? t("Copiar {name} para outra conexão", { name: args.items[0].targetTable }) : t("Copiar {n} tabelas para outra conexão", { n }) },
+      (job) => withTwoJobDrivers(args.sId, args.targetSId, (a, b) => transfer(a, b, args, job)));
+  },
+
+  // Test data (lib/mock.cjs).
+  "mock/plan": ({ sId, table, schema }) => readOnSession(sId, (d) => mock.plan(d, table, schema ?? null)),
+  "mock/preview": ({ sId, ...args }) => readOnSession(sId, (d) => mock.preview(d, args)),
+  "mock/start": async (args, { port }) => {
+    session(args.sId);
+    return startJob(port, { kind: "mock", title: t("Gerar {n} linhas em {table}", { n: args.count, table: args.table }) },
+      withJobDriver(args.sId, (d, job) => mock.generate(d, args, job)));
+  },
+
+  // Schema compare: read on fresh connections so the editors stay free.
+  "compare/schemas": ({ sId, schemaA, targetSId, schemaB }) =>
+    withTwoJobDrivers(sId, targetSId, async (a, b) => {
+      if (schemaA && a.dialect !== "sqlite") await a.useSchema(schemaA);
+      if (schemaB && b.dialect !== "sqlite") await b.useSchema(schemaB);
+      return compareSchemas(a, b, { schemaA: schemaA ?? (await a.currentSchema()), schemaB: schemaB ?? (await b.currentSchema()) });
+    }),
+  "compare/data": async (args, { port }) => {
+    session(args.sId);
+    session(args.targetSId);
+    return startJob(port, { kind: "compare", title: t("Comparar dados de {table}", { table: args.source.table }) },
+      (job) => withTwoJobDrivers(args.sId, args.targetSId, (a, b) => compareData(a, b, args, job)));
+  },
 
   // Transaction control.
   "tx/state": ({ sId }) => session(sId).tx,

@@ -8,7 +8,7 @@ import Icon from './Icon.vue'
 
 const open = ref({}) // job id -> show error details
 
-const ICON = { backup: 'archive', restore: 'upload', export: 'export' }
+const ICON = { backup: 'archive', restore: 'upload', export: 'export', import: 'import', transfer: 'transfer', mock: 'wand', compare: 'compare' }
 
 function fraction(j) {
   if (j.state !== 'running') return 1
@@ -23,6 +23,10 @@ function line(j) {
     const r = j.result
     if (j.kind === 'restore') return `${t('{n} instrução executada|{n} instruções executadas', { n: r.statements })}${r.errors.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`
     if (j.kind === 'backup') return `${t('{n} linha|{n} linhas', { n: r.rows })} · ${formatBytes(r.size)}`
+    if (j.kind === 'import') return `${t('{n} linha|{n} linhas', { n: r.rows })}${r.errors?.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`
+    if (j.kind === 'transfer') return t('{n} linha|{n} linhas', { n: r.tables.reduce((a, x) => a + x.rows, 0) })
+    if (j.kind === 'compare') return t('{n} diferença|{n} diferenças', { n: r.different + r.onlyInSource + r.onlyInTarget })
+    if (!r.files) return t('{n} linha|{n} linhas', { n: r.rows })
     return `${t('{n} linha|{n} linhas', { n: r.rows })} · ${t('{n} arquivo|{n} arquivos', { n: r.files.length })}`
   }
   if (j.kind === 'restore') return `${t('{done} de {total}', { done: formatBytes(j.done || 0), total: formatBytes(j.total || 0) })} · ${t('{n} instrução|{n} instruções', { n: j.detail?.statements || 0 })}`
@@ -57,7 +61,7 @@ const elapsed = (j) => {
       <template v-if="j.result?.errors?.length">
         <button class="more" @click="open[j.id] = !open[j.id]">{{ open[j.id] ? t('Ocultar erros') : t('Ver erros') }}</button>
         <div v-if="open[j.id]" class="errs">
-          <div v-for="(e, i) in j.result.errors" :key="i" class="err"><b>{{ e.message }}</b><pre>{{ e.sql }}</pre></div>
+          <div v-for="(e, i) in j.result.errors" :key="i" class="err"><b>{{ e.message }}</b><pre v-if="e.sql">{{ e.sql }}</pre><pre v-else-if="e.line">{{ t('Linha {line}', { line: e.line }) }}</pre></div>
         </div>
       </template>
     </div>

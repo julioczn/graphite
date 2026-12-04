@@ -49,6 +49,17 @@ const MIGRATIONS = [
    alter table connections add column tabs text not null default '[]';
    alter table saved_queries add column workspace_id integer not null default 1;
    alter table saved_queries add column uid text;`,
+  // Local history: versions of a query tab's SQL (on run, save and while
+  // typing), kept on this machine only. `key` is "saved:<id>" or "tab:<uid>".
+  `create table local_history (
+     id integer primary key autoincrement,
+     key text not null,
+     title text,
+     sql text not null,
+     reason text,
+     created_at text default (datetime('now'))
+   );
+   create index local_history_key on local_history (key, id);`,
 ];
 
 function open(dir) {
@@ -311,6 +322,29 @@ function handlers(db) {
           .prepare("insert into saved_queries (workspace_id, uid, title, sql) values (?, ?, ?, ?)")
           .run(query.workspaceId ?? 1, crypto.randomUUID(), query.title, query.sql).lastInsertRowid,
       );
+    },
+
+    "app/localHistory": ({ key, limit = 200 }) =>
+      db.prepare("select id, title, sql, reason, created_at from local_history where key = ? order by id desc limit ?").all(String(key), limit),
+
+    // A new version, unless the text is the same as the last one kept.
+    "app/addLocalHistory": ({ key, title, sql, reason }) => {
+      if (!key || typeof sql !== "string" || !sql.trim()) return false;
+      const last = db.prepare("select sql from local_history where key = ? order by id desc limit 1").get(String(key));
+      if (last?.sql === sql) return false;
+      db.prepare("insert into local_history (key, title, sql, reason) values (?, ?, ?, ?)").run(String(key), title ?? null, sql, reason ?? null);
+      db.prepare("delete from local_history where key = ? and id not in (select id from local_history where key = ? order by id desc limit 200)").run(String(key), String(key));
+      db.prepare("delete from local_history where id not in (select id from local_history order by id desc limit 20000)").run();
+      return true;
+    },
+
+    // A tab saved as a query keeps its versions under the saved query's key.
+    "app/moveLocalHistory": ({ from, to }) => {
+      db.prepare("update local_history set key = ? where key = ?").run(String(to), String(from));
+    },
+
+    "app/clearLocalHistory": ({ key }) => {
+      db.prepare("delete from local_history where key = ?").run(String(key));
     },
 
     "app/deleteQuery": ({ id }) => {

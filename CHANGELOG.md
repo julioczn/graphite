@@ -5,6 +5,51 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Database objects in the sidebar.** Materialized views, functions, procedures, triggers, sequences, types, events,
+  macros and packages are listed under the tables (PostgreSQL, MySQL, SQLite, SQL Server, Oracle, DuckDB, Firebird).
+  A click opens the object's code in a query tab; the right-click menu generates a call, `nextval`, `REFRESH` or
+  `DROP`. Views get **Open code** too.
+- **Find usages.** For a table, view or function: the views, functions, procedures and triggers whose code mentions
+  it, and the saved queries that do.
+- **Table designer.** **New table…** (sidebar ⋯ menu) and **Edit structure…** (table menu) open a form for columns,
+  primary key, indexes and foreign keys. The `CREATE` / `ALTER` script for the connection's engine is shown as you
+  edit and runs on **Apply**; SQLite tables are rebuilt in a transaction when the change needs it.
+- **Import data** from CSV, TSV, JSON, JSON Lines and Excel (`.xlsx`) into an existing or new table, with column
+  mapping, type guessing, decimal comma and date order detection, and either all-or-nothing or skip-bad-rows. Runs as a
+  job on its own connection.
+- **Copy to another connection.** Tables, or the result of a query, from one open connection to another, across
+  engines; missing tables are created with mapped types. Append, replace the rows, or recreate the table.
+- **Query plan.** **Plan** (`⌘/Ctrl+E`) shows `EXPLAIN` as a tree with each step's share of the cost; **Measure
+  (ANALYZE)** adds real times and rows, flags full scans and row estimates off by 10× or more, and rolls back writes.
+  The text plan is one click away.
+- **Schema compare** between two schemas or two open connections (also of different engines): added, changed and
+  extra tables, columns, indexes and foreign keys, and a migration script that opens in the target's editor.
+- **Data compare** of two tables by key, on separate connections: identical, different and one-sided rows, with
+  samples and the `INSERT` / `UPDATE` / `DELETE` script that makes the target match.
+- **Charts** of query results: bars or lines, one or more numeric columns, hover values.
+- **SQL formatter** (`Shift+Alt+F`, or the toolbar button) for the selection or the whole script.
+- **Test data generator.** Fills a table with plausible rows: a generator per column suggested from its name and type
+  (names, e-mails, phone numbers, cities, dates, prices, statuses…), foreign keys picked from existing rows, unique
+  columns kept unique, with a sample before running.
+- **Administration tab** (sidebar ⋯ menu): live sessions with cancel and terminate (your editor's own session is
+  marked), locks and blockers, users and roles with their grants plus `CREATE USER` / `GRANT` / `REVOKE` / `DROP`
+  templates, and server health numbers and tables.
+- **Editor hints**: `UPDATE` / `DELETE` without `WHERE`, `= NULL`, tables that don't exist, `JOIN` without `ON` and
+  `SELECT *` are underlined as you type (can be turned off). Running a whole-table `UPDATE` / `DELETE` asks first.
+- **Rename symbol** (`F2`): selects every use of the name under the cursor, outside strings and comments, to retype
+  them all at once.
+- **Vim mode**, from the editor's ⋯ menu.
+- **Local history** of each query tab: versions are kept on this machine when you run, save or pause typing; the
+  dialog shows a diff against the editor and restores any of them.
+
+### Changed
+- PostgreSQL array columns show as `text[]`, `integer[]`… instead of `ARRAY`.
+- MySQL column defaults are shown as SQL (`'new'` rather than `new`).
+
+### Fixed
+- README: the import from other tools brings SSH tunnel settings along (the import section said otherwise).
+
 ## [0.18.0] - 2026-12-01
 
 ### Added

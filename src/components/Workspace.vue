@@ -16,6 +16,14 @@ import ErTab from './ErTab.vue'
 import BackupDialog from './BackupDialog.vue'
 import RestoreDialog from './RestoreDialog.vue'
 import ExportDialog from './ExportDialog.vue'
+import TableDesigner from './TableDesigner.vue'
+import AdminTab from './AdminTab.vue'
+import SchemaCompareTab from './SchemaCompareTab.vue'
+import ImportDialog from './ImportDialog.vue'
+import TransferDialog from './TransferDialog.vue'
+import MockDialog from './MockDialog.vue'
+import DataCompareDialog from './DataCompareDialog.vue'
+import UsagesDialog from './UsagesDialog.vue'
 import LanguageMenu from './LanguageMenu.vue'
 import UpdateButton from './UpdateButton.vue'
 import { engineOf } from '../../shared/engines.mjs'
@@ -30,6 +38,8 @@ const focused = computed(() => isFocused(sess))
 const sidebarWidth = ref(280)
 const activeTab = computed(() => sess.tabs.find((t) => t.id === sess.activeTabId))
 const conn = computed(() => sess.connection)
+
+const TAB_ICON = { query: 'code', er: 'diagram', design: 'edit', admin: 'activity', compare: 'compare' }
 
 const panels = computed(() => [
   { id: 'entities', icon: 'database', label: t('Entidades') },
@@ -111,7 +121,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div class="tabs" @dblclick.self="newQueryTab(sess)">
           <div v-for="tab in sess.tabs" :key="tab.id" class="tab" :class="{ on: tab.id === sess.activeTabId }"
                :title="tab.title" @mousedown="onTabMouse($event, tab)" @click="sess.activeTabId = tab.id">
-            <Icon :name="tab.type === 'query' ? 'code' : tab.type === 'er' ? 'diagram' : tab.kind === 'view' ? 'view' : 'table'" :size="14" />
+            <Icon :name="TAB_ICON[tab.type] || (tab.kind === 'view' ? 'view' : 'table')" :size="14" />
             <span class="tab-title">{{ tab.title }}</span>
             <span v-if="tab.dirty" class="dot" />
             <button class="tab-x" :title="t('Fechar ({key})', { key: shortcut('mod', 'w') })" @click.stop="closeTab(sess, tab.id)"><Icon name="close" :size="12" /></button>
@@ -123,6 +133,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <template v-for="tab in sess.tabs" :key="tab.id">
             <QueryTab v-if="tab.type === 'query'" v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
             <ErTab v-else-if="tab.type === 'er'" v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
+            <TableDesigner v-else-if="tab.type === 'design'" v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
+            <AdminTab v-else-if="tab.type === 'admin'" v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
+            <SchemaCompareTab v-else-if="tab.type === 'compare'" v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
             <TableTab v-else v-show="tab.id === sess.activeTabId" :tab="tab" :active="tab.id === sess.activeTabId" />
           </template>
           <div v-if="!sess.tabs.length" class="empty">
@@ -168,6 +181,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <BackupDialog v-if="sess.dialog?.type === 'backup'" @close="sess.dialog = null" />
     <RestoreDialog v-if="sess.dialog?.type === 'restore'" @close="sess.dialog = null" />
     <ExportDialog v-if="sess.dialog?.type === 'export'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <ImportDialog v-if="sess.dialog?.type === 'import'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <TransferDialog v-if="sess.dialog?.type === 'transfer'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <MockDialog v-if="sess.dialog?.type === 'mock'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <DataCompareDialog v-if="sess.dialog?.type === 'dataCompare'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <UsagesDialog v-if="sess.dialog?.type === 'usages'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
   </div>
 </template>
 

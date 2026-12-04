@@ -1,7 +1,8 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
 import { call } from '../lib/api'
-import { openTableTab, newQueryTab, refreshEntities, selectSql, tableKey, toast, openErTab, caps, useSession } from '../lib/store'
+import { openTableTab, newQueryTab, refreshEntities, selectSql, tableKey, toast, openErTab, caps, useSession, openObjectSource, openDesignTab, openAdminTab, openCompareTab, store } from '../lib/store'
+import { DDL_DIALECTS } from '../../shared/ddl.mjs'
 import Icon from './Icon.vue'
 import SchemaPicker from './SchemaPicker.vue'
 import ContextMenu from './ContextMenu.vue'
@@ -12,7 +13,93 @@ import { t } from '../lib/i18n'
 const sess = useSession()
 
 const filter = ref('')
-const collapsed = reactive({ table: false, view: false })
+const collapsed = reactive({ table: false, view: false, matview: true, function: true, procedure: true, macro: true, package: true, trigger: true, sequence: true, type: true, event: true })
+
+// Other objects of the schema, grouped by kind (sess.objects, see store.refreshEntities).
+const OBJECT_GROUPS = computed(() => [
+  { type: 'matview', label: t('Views materializadas'), icon: 'matview' },
+  { type: 'function', label: t('Funções'), icon: 'fn' },
+  { type: 'procedure', label: t('Procedures'), icon: 'fn' },
+  { type: 'macro', label: t('Macros'), icon: 'fn' },
+  { type: 'package', label: t('Pacotes'), icon: 'package' },
+  { type: 'trigger', label: t('Triggers'), icon: 'trigger' },
+  { type: 'sequence', label: t('Sequences'), icon: 'sequence' },
+  { type: 'type', label: t('Tipos'), icon: 'type' },
+  { type: 'event', label: t('Eventos'), icon: 'calendar' },
+])
+const objKey = (o) => `${o.kind}:${o.schema ?? ''}.${o.table ?? ''}.${o.name}(${o.args ?? ''})`
+const objLabel = (o) => (o.kind === 'function' || o.kind === 'procedure') && o.args !== undefined && o.args !== null ? `${o.name}(${o.args})` : o.name
+const objectGroups = computed(() => {
+  const q = filter.value.trim().toLowerCase()
+  return OBJECT_GROUPS.value
+    .map((g) => ({ ...g, items: (sess.objects || []).filter((o) => o.kind === g.type && (!q || `${o.name} ${o.table ?? ''}`.toLowerCase().includes(q))) }))
+    .filter((g) => g.items.length)
+})
+
+// What this engine supports beyond browsing.
+const sqlEngine = computed(() => caps(sess).sql !== false)
+const canDesign = computed(() => sqlEngine.value && DDL_DIALECTS.includes(sess.connection.dialect))
+const canAdmin = computed(() => ['postgres', 'mysql', 'mssql', 'oracle', 'clickhouse', 'sqlite', 'duckdb', 'firebird'].includes(sess.connection.dialect))
+const canWrite = computed(() => sqlEngine.value && !sess.connection.saved?.config?.readOnly)
+const otherSessions = computed(() => store.sessions.filter((x) => x.key !== sess.key))
+
+function openObject(o) {
+  if (o.kind === 'matview') return openTableTab(sess, { name: o.name, schema: o.schema, type: 'view' })
+  openObjectSource(sess, o)
+}
+
+// SQL to call / use an object, as a snippet in a new tab.
+function objectSnippet(o) {
+  const name = tableName(o.name, o.schema && o.schema !== sess.connection.schema ? o.schema : null)
+  const d = sess.connection.dialect
+  if (o.kind === 'function') return d === 'mssql' ? `select ${name}(\${1})` : `select ${name}(\${1:${o.args || ''}});`
+  if (o.kind === 'procedure') return d === 'mssql' ? `exec ${name} \${1};` : d === 'oracle' ? `begin\n  ${name}(\${1});\nend;` : `call ${name}(\${1:${o.args || ''}});`
+  if (o.kind === 'sequence') return d === 'postgres' ? `select nextval('${name.replace(/"/g, '')}');` : d === 'oracle' ? `select ${name}.nextval from dual;` : d === 'mssql' ? `select next value for ${name};` : `select nextval('${o.name}');`
+  if (o.kind === 'matview') return `refresh materialized view ${name};`
+  return null
+}
+
+function openObjectMenu(e, o) {
+  e.preventDefault()
+  const snip = objectSnippet(o)
+  const dropKind = { matview: 'MATERIALIZED VIEW', function: 'FUNCTION', procedure: 'PROCEDURE', trigger: 'TRIGGER', sequence: 'SEQUENCE', type: 'TYPE', event: 'EVENT', macro: 'MACRO', package: 'PACKAGE' }[o.kind]
+  const target = tableName(o.name, o.schema && o.schema !== sess.connection.schema ? o.schema : null)
+  const dropSql = o.kind === 'trigger' && ['postgres'].includes(sess.connection.dialect)
+    ? `drop trigger ${tableName(o.name)} on ${tableName(o.table, o.schema && o.schema !== sess.connection.schema ? o.schema : null)};`
+    : `drop ${dropKind.toLowerCase()} ${target}${(o.kind === 'function' || o.kind === 'procedure') && sess.connection.dialect === 'postgres' ? `(${o.args || ''})` : ''};`
+  menu.value = {
+    x: e.clientX, y: e.clientY,
+    items: [
+      o.kind === 'matview' && { label: t('Abrir dados'), icon: 'table', run: () => openObject(o) },
+      { label: t('Abrir código'), icon: 'code', run: () => openObjectSource(sess, o) },
+      snip && { label: o.kind === 'function' || o.kind === 'procedure' ? t('Gerar chamada') : o.kind === 'sequence' ? t('Próximo valor') : t('Gerar REFRESH'), icon: 'play', run: () => openGenerated({ name: o.name }, o.kind.toUpperCase(), snip) },
+      { label: t('Encontrar usos'), icon: 'find', run: () => (sess.dialog = { type: 'usages', props: { name: o.name, schema: o.schema } }) },
+      { sep: true },
+      { label: t('Copiar nome'), icon: 'copy', run: () => navigator.clipboard.writeText(o.name).then(() => toast(t('Nome copiado'), 'info', 1600)) },
+      dropKind && { label: t('Gerar DROP'), icon: 'trash', danger: true, run: () => openGenerated({ name: o.name }, 'DROP', dropSql) },
+    ],
+  }
+}
+
+// "More tools" menu in the header.
+function openTools(e) {
+  const r = e.currentTarget.getBoundingClientRect()
+  menu.value = {
+    x: r.left, y: r.bottom + 4,
+    items: [
+      canDesign.value && canWrite.value && { label: t('Nova tabela…'), icon: 'plus', run: () => openDesignTab(sess) },
+      sqlEngine.value && canWrite.value && { label: t('Importar arquivo (CSV, Excel, JSON)…'), icon: 'import', run: () => (sess.dialog = { type: 'import', props: {} }) },
+      sqlEngine.value && { label: t('Copiar para outra conexão…'), icon: 'transfer', disabled: !otherSessions.value.length, hint: otherSessions.value.length ? '' : t('abra outra conexão'), run: () => (sess.dialog = { type: 'transfer', props: {} }) },
+      { sep: true },
+      sqlEngine.value && { label: t('Comparar schemas…'), icon: 'compare', run: () => openCompareTab(sess) },
+      sqlEngine.value && { label: t('Comparar dados…'), icon: 'compare', run: () => (sess.dialog = { type: 'dataCompare', props: {} }) },
+      { sep: true },
+      canAdmin.value && { label: t('Sessões e locks'), icon: 'activity', run: () => openAdminTab(sess, 'sessions') },
+      canAdmin.value && { label: t('Usuários e permissões'), icon: 'users', run: () => openAdminTab(sess, 'users') },
+      canAdmin.value && { label: t('Saúde do servidor'), icon: 'server', run: () => openAdminTab(sess, 'stats') },
+    ],
+  }
+}
 const expanded = reactive({}) // key -> columns | 'loading'
 const refreshing = ref(false)
 
@@ -80,6 +167,8 @@ async function openMenu(e, tbl) {
     items: [
       { label: t('Abrir dados'), icon: 'table', run: () => openTableTab(sess, tbl) },
       { label: t('Estrutura'), icon: 'structure', run: () => openTableTab(sess, tbl, 'structure') },
+      isTable && canDesign.value && canWrite.value && { label: t('Editar estrutura…'), icon: 'edit', run: () => openDesignTab(sess, tbl) },
+      !isTable && sqlEngine.value && { label: t('Abrir código'), icon: 'code', run: () => openObjectSource(sess, { kind: 'view', name: tbl.name, schema: tbl.schema }) },
       { sep: true },
       gen && g('SELECT', t('Gerar SELECT'), gen.select),
       gen && g('JOIN', t('Gerar SELECT com JOINs (FKs)'), gen.join),
@@ -89,6 +178,11 @@ async function openMenu(e, tbl) {
       { sep: true },
       { label: t('Copiar nome'), icon: 'copy', run: () => navigator.clipboard.writeText(tableName(tbl.name, tbl.schema)).then(() => toast(t('Nome copiado'), 'info', 1600)) },
       { label: t('Exportar dados…'), icon: 'export', run: () => (sess.dialog = { type: 'export', props: { tables: [tbl] } }) },
+      isTable && sqlEngine.value && canWrite.value && { label: t('Importar dados…'), icon: 'import', run: () => (sess.dialog = { type: 'import', props: { table: tbl } }) },
+      isTable && sqlEngine.value && canWrite.value && { label: t('Gerar dados de teste…'), icon: 'wand', run: () => (sess.dialog = { type: 'mock', props: { table: tbl } }) },
+      sqlEngine.value && otherSessions.value.length && { label: t('Copiar para outra conexão…'), icon: 'transfer', run: () => (sess.dialog = { type: 'transfer', props: { tables: [tbl] } }) },
+      isTable && sqlEngine.value && { label: t('Comparar dados…'), icon: 'compare', run: () => (sess.dialog = { type: 'dataCompare', props: { table: tbl } }) },
+      sqlEngine.value && { label: t('Encontrar usos'), icon: 'find', run: () => (sess.dialog = { type: 'usages', props: { name: tbl.name, schema: tbl.schema } }) },
     ],
   }
 }
@@ -121,6 +215,7 @@ async function refresh() {
         <button class="btn ghost icon sm" :title="t('Recarregar')" :disabled="refreshing" @click="refresh">
           <Icon name="refresh" :size="14" :class="{ spin: refreshing }" />
         </button>
+        <button class="btn ghost icon sm" :title="t('Mais ferramentas')" :disabled="needsDatabase" @click="openTools"><Icon name="more" :size="14" /></button>
       </div>
     </div>
 
@@ -164,6 +259,20 @@ async function refresh() {
               <span class="col-name">{{ c.name }}</span>
               <span class="col-type">{{ c.type }}</span>
             </div>
+          </div>
+        </template>
+      </div>
+      <div v-for="g in needsDatabase ? [] : objectGroups" :key="g.type" class="group">
+        <button class="group-head" @click="collapsed[g.type] = !collapsed[g.type]">
+          <Icon name="chevron" :size="12" class="chev" :class="{ open: !collapsed[g.type] }" />
+          {{ g.label }} <span class="n">{{ g.items.length }}</span>
+        </button>
+        <template v-if="!collapsed[g.type]">
+          <div v-for="o in g.items" :key="objKey(o)" class="item obj" :title="[objLabel(o), o.detail].filter(Boolean).join(' · ')"
+               @click="openObject(o)" @contextmenu="openObjectMenu($event, o)">
+            <Icon :name="g.icon" :size="14" class="kind" />
+            <span class="name">{{ objLabel(o) }}</span>
+            <span v-if="o.detail" class="obj-detail">{{ o.detail }}</span>
           </div>
         </template>
       </div>
@@ -225,6 +334,8 @@ async function refresh() {
 .col-ico.pk { color: var(--fg); }
 .col-name { color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-type { margin-left: auto; padding-left: 8px; font: 11px var(--mono); color: var(--fg-4); white-space: nowrap; }
+.item.obj { padding-left: 22px; }
+.obj-detail { flex: none; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--fg-4); }
 .spin { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>

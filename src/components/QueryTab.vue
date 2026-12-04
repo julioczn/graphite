@@ -11,6 +11,12 @@ import ResultGrid from './ResultGrid.vue'
 import TxControls from './TxControls.vue'
 import SnippetPicker from './SnippetPicker.vue'
 import { ai, ask } from '../lib/ai'
+import PlanView from './PlanView.vue'
+import ChartView from './ChartView.vue'
+import LocalHistoryDialog from './LocalHistoryDialog.vue'
+import ContextMenu from './ContextMenu.vue'
+import { unsafeWrites } from '../lib/sqlTools'
+import { editorPrefs } from '../lib/editorPrefs'
 import { activeId, touched } from '../lib/workspaces'
 
 const props = defineProps({ tab: Object, active: Boolean })
@@ -48,6 +54,67 @@ onMounted(() => {
 
 const editor = ref(null)
 const results = ref([])
+const plan = ref(null) // query plan on screen instead of the results
+const explaining = ref(false)
+const view = ref('grid') // 'grid' | 'chart' for row results
+const menu = ref(null)
+const historyOpen = ref(false)
+
+// --- local history -------------------------------------------------------------
+// Versions of the SQL kept on this machine, under the saved query or the tab.
+const historyKey = () => (tab.savedId ? `saved:${tab.savedId}` : `tab:${tab.uid}`)
+function snapshot(reason) {
+  if (!tab.uid && !tab.savedId) return
+  call('app/addLocalHistory', { key: historyKey(), title: tab.title, sql: tab.sql, reason }).catch(() => {})
+}
+let editTimer = null
+watch(() => tab.sql, () => {
+  clearTimeout(editTimer)
+  editTimer = setTimeout(() => snapshot('edit'), 8000)
+})
+function restoreVersion(sql) {
+  snapshot('restore')
+  historyOpen.value = false
+  editor.value?.replaceAll(sql)
+}
+
+// --- plan, format ----------------------------------------------------------------
+const canExplain = computed(() => caps(sess).sql !== false && sess.connection.dialect !== 'redis')
+async function explain(analyze = false) {
+  if (!canExplain.value || explaining.value || running.value) return
+  const sql = editor.value.textForRun() === tab.sql ? editor.value.currentStatement() : editor.value.textForRun()
+  if (!sql.trim()) return
+  if (analyze && unsafeWrites(sql, sess.connection.dialect).length && !confirm(t('EXPLAIN ANALYZE executa a instrução (e desfaz depois). Continuar?'))) return
+  explaining.value = true
+  try {
+    plan.value = await call('query/explain', { sId: sess.key, sql, analyze })
+  } catch (e) {
+    toast(e.message, 'error', 8000)
+  } finally {
+    explaining.value = false
+  }
+}
+function format() {
+  const r = editor.value?.format()
+  if (r?.failed) toast(t('{n} instrução ficou como estava (o formatador não entendeu)|{n} instruções ficaram como estavam (o formatador não entendeu)', { n: r.failed }), 'info', 5000)
+}
+function openMenu(e) {
+  const r = e.currentTarget.getBoundingClientRect()
+  menu.value = {
+    x: r.left, y: r.bottom + 4,
+    items: [
+      { label: t('Formatar SQL'), icon: 'format', hint: shortcut('shift', 'alt', 'f'), run: format },
+      canExplain.value && { label: t('Plano de execução'), icon: 'plan', hint: shortcut('mod', 'e'), run: () => explain(false) },
+      canExplain.value && { label: t('Plano com tempos reais (ANALYZE)'), icon: 'plan', run: () => explain(true) },
+      { label: t('Renomear símbolo'), icon: 'edit', hint: 'F2', run: () => editor.value?.rename() },
+      { sep: true },
+      { label: t('Histórico local…'), icon: 'clock', run: () => (historyOpen.value = true) },
+      { sep: true },
+      { label: editorPrefs.lint ? t('Desligar avisos no SQL') : t('Ligar avisos no SQL'), icon: 'alert', run: () => (editorPrefs.lint = !editorPrefs.lint) },
+      { label: editorPrefs.vim ? t('Desligar modo Vim') : t('Ligar modo Vim'), icon: 'keyboard', run: () => (editorPrefs.vim = !editorPrefs.vim) },
+    ],
+  }
+}
 const current = ref(0)
 const running = ref(false)
 const ranAt = ref(null)
@@ -196,7 +263,11 @@ watch([current, results, pendingCount, () => i18n.locale], updateStatus)
 
 async function execute(sql) {
   if (!sql.trim() || running.value || !guardPending()) return
+  const unsafe = caps(sess).sql === false ? [] : unsafeWrites(sql, sess.connection.dialect)
+  if (unsafe.length && !confirm(t('Sem WHERE, isto altera ou apaga todas as linhas:') + '\n\n' + unsafe.map((x) => x.slice(0, 200)).join('\n') + '\n\n' + t('Executar mesmo assim?'))) return
   running.value = true
+  plan.value = null
+  snapshot('run')
   const t0 = performance.now()
   try {
     const { results: res, tx } = await call('query/run', { sId: sess.key, sql, limit: store.rowLimit })
@@ -247,6 +318,7 @@ const runCurrent = () => execute(editor.value.currentStatement())
 async function save() {
   if (tab.savedId) {
     await call('app/saveQuery', { query: { id: tab.savedId, title: tab.title, sql: tab.sql } })
+    snapshot('save')
     touched()
     savedSql = tab.sql
     tab.dirty = false
@@ -264,6 +336,9 @@ async function confirmSave() {
   const title = saveDialog.value.title.trim()
   if (!title) return
   tab.savedId = await call('app/saveQuery', { query: { title, sql: tab.sql, workspaceId: activeId() } })
+  // The versions so far follow the tab to its saved query.
+  if (tab.uid) await call('app/moveLocalHistory', { from: `tab:${tab.uid}`, to: `saved:${tab.savedId}` }).catch(() => {})
+  snapshot('save')
   touched()
   tab.title = title
   savedSql = tab.sql
@@ -297,7 +372,7 @@ function label(r, i) {
   <div ref="body" class="qt">
     <div class="ed" :style="{ height: split + '%' }">
       <SqlEditor ref="editor" v-model="tab.sql" :dialect="sess.connection.dialect" :schema="sess.schemaMap"
-                 @run="runAll" @run-current="runCurrent" @save="save" />
+                 @run="runAll" @run-current="runCurrent" @save="save" @explain="explain(false)" />
     </div>
 
     <div class="bar" @mousedown.self.prevent="startSplit">
@@ -317,6 +392,13 @@ function label(r, i) {
       </button>
       <SnippetPicker v-if="snippetAnchor" :anchor="snippetAnchor" :dialect="sess.connection.dialect"
                      @pick="insertSnippet" @close="snippetAnchor = null" />
+      <button v-if="canExplain" class="btn ghost sm" :disabled="explaining || running" :title="`${t('Plano de execução da instrução atual')} (${shortcut('mod', 'e')})`" @click="explain(false)">
+        <Icon name="plan" :size="13" /> {{ explaining ? t('Explicando…') : t('Plano') }}
+      </button>
+      <button v-if="caps(sess).sql !== false" class="btn ghost icon sm" :title="`${t('Formatar SQL')} (${shortcut('shift', 'alt', 'f')})`" @click="format">
+        <Icon name="format" :size="13" />
+      </button>
+      <button class="btn ghost icon sm" :title="t('Mais ações do editor')" @click="openMenu"><Icon name="more" :size="13" /></button>
       <span class="sep" />
       <TxControls />
 
@@ -327,7 +409,11 @@ function label(r, i) {
         </button>
       </div>
 
-      <template v-if="result?.kind === 'rows'">
+      <template v-if="result?.kind === 'rows' && !plan">
+        <div class="tseg view-seg">
+          <button :class="{ on: view === 'grid' }" :title="t('Tabela')" @click="view = 'grid'"><Icon name="table" :size="12" /></button>
+          <button :class="{ on: view === 'chart' }" :title="t('Gráfico')" @click="view = 'chart'"><Icon name="chart" :size="12" /></button>
+        </div>
         <button class="btn ghost sm" :title="t('Exportar CSV')" @click="exportRows(result.fields, result.rows, 'csv', tab.title)">
           <Icon name="download" :size="13" /> CSV
         </button>
@@ -344,7 +430,9 @@ function label(r, i) {
     <div class="res">
       <div v-if="running" class="overlay"><span class="spinner" /> {{ t('Executando consulta…') }}</div>
 
-      <div v-if="!results.length" class="empty">
+      <PlanView v-if="plan" :plan="plan" @close="plan = null" @analyze="explain(true)" />
+
+      <div v-else-if="!results.length" class="empty">
         <Icon name="play" :size="22" />
         <div>{{ t('Execute uma consulta para ver os resultados') }}</div>
         <div class="hints">
@@ -354,7 +442,8 @@ function label(r, i) {
       </div>
 
       <template v-else-if="result">
-        <ResultGrid v-if="result.kind === 'rows'" :fields="result.fields" :rows="result.rows"
+        <ChartView v-if="result.kind === 'rows' && view === 'chart'" :fields="result.fields" :rows="result.rows" />
+        <ResultGrid v-else-if="result.kind === 'rows'" :fields="result.fields" :rows="result.rows"
                     :editable="!!edit" :edits="result.edits" :deleted="result.deleted" :pk="pkFields"
                     :col-editable="colEditable" :can-edit="canEdit" :can-delete="canDelete"
                     @edit="onEdit" @toggle-delete="onToggleDelete" />
@@ -386,7 +475,7 @@ function label(r, i) {
           </button>
         </div>
 
-        <div v-if="result.kind === 'rows'" class="foot" :class="{ pending: pendingCount }">
+        <div v-if="result.kind === 'rows' && view === 'grid'" class="foot" :class="{ pending: pendingCount }">
           <template v-if="pendingCount">
             <span class="pending-label"><Icon name="info" :size="13" /> {{ t('{n} alteração pendente em {tables}|{n} alterações pendentes em {tables}', { n: pendingCount, tables: editTargets }) }}</span>
             <span class="grow" />
@@ -404,6 +493,9 @@ function label(r, i) {
         </div>
       </template>
     </div>
+
+    <ContextMenu v-if="menu" :menu="menu" @close="menu = null" />
+    <LocalHistoryDialog v-if="historyOpen" :history-key="historyKey()" :current="tab.sql" :title="tab.title" @close="historyOpen = false" @restore="restoreVersion" />
 
     <div v-if="saveDialog" class="modal" @mousedown.self="saveDialog = null">
       <form class="dialog" @submit.prevent="confirmSave" @keydown.esc="saveDialog = null">
@@ -445,6 +537,7 @@ function label(r, i) {
 .chip:hover { color: var(--fg); border-color: var(--line-3); }
 .chip.on { background: var(--surface-5); color: var(--fg); border-color: var(--surface-6); }
 .snip-btn.on { background: var(--sel-2); color: var(--fg); }
+.view-seg button { height: 22px; padding: 0 8px; display: inline-grid; place-items: center; }
 .chip.err { border-style: dashed; }
 .res { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .res > .grid { flex: 1; }
