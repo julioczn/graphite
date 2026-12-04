@@ -213,13 +213,25 @@ class MysqlDriver {
         name: r.name,
         type: r.type,
         nullable: r.nullable === 'YES',
-        default: r.default,
+        default: this.defaultSql(r.default, r.type, r.extra),
         primary: r.colKey === 'PRI',
         auto: /auto_increment|virtual generated|stored generated/i.test(r.extra || '') || !!autoCols?.has(r.name),
         references: fk ? `${fk.refTable}(${fk.refCol})` : null,
         refSchema: fk ? fk.refSchema : null,
       }
     })
+  }
+
+  // MySQL's information_schema gives literal defaults bare (new, 0.00) and
+  // expressions flagged DEFAULT_GENERATED; MariaDB quotes literals itself.
+  // Answer an SQL expression either way: 'new', 0.00, CURRENT_TIMESTAMP.
+  defaultSql(value, type, extra) {
+    if (value === null || value === undefined) return null
+    const v = String(value)
+    if (this.flavor === 'mariadb' || /DEFAULT_GENERATED/i.test(extra || '')) return v
+    if (/^(current_timestamp|now|localtime|localtimestamp)(\(\d*\))?$/i.test(v) || /^null$/i.test(v)) return v
+    if (/^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|bool)/i.test(type || '') && /^-?\d+(\.\d+)?(e[-+]?\d+)?$|^b'[01]+'$/i.test(v)) return v
+    return `'${v.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
   }
 
   async schemaMap() {

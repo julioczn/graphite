@@ -39,4 +39,13 @@ function erFrom(schema, cols, fks) {
   return { schema, tables: [...tables.values()], relations }
 }
 
-module.exports = { splitStatements, stripComments, commandOf, normalise, normaliseRows, erFrom }
+// Rows of a catalog query as objects with lower-case keys (Oracle and
+// Firebird answer in upper case). Placeholders follow the driver's syntax.
+async function rowsOf(d, sql, params = []) {
+  const r = await d.execute(sql, params)
+  if (!r.fields) return []
+  const keys = r.fields.map((f) => String(f).toLowerCase())
+  return r.rows.map((row) => Object.fromEntries(keys.map((k, i) => [k, row[i]])))
+}
+
+module.exports = { splitStatements, stripComments, commandOf, normalise, normaliseRows, erFrom, rowsOf }

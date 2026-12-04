@@ -45,6 +45,33 @@
 - **Diagrama ER** com layout automático, relações inferidas, busca, modo "só chaves" e exportação SVG/PNG.
 - **Backup e restore** em `.sql` / `.sql.gz` sem `pg_dump` nem `mysqldump`, em streaming, com progresso e cancelamento.
 - **Exportar** tabelas ou o resultado completo de uma consulta em CSV, JSON, JSON Lines ou `INSERT`s, sem limite de linhas.
+- **Importar** CSV, TSV, JSON, JSON Lines ou Excel (`.xlsx`) para uma tabela, existente ou criada a partir do arquivo:
+  mapeamento de colunas, vírgula decimal e datas dia/mês detectadas, vazio como NULL, tudo-ou-nada ou pulando as
+  linhas com erro.
+- **Copiar entre conexões**: tabelas ou o resultado de uma consulta de uma conexão aberta para outra, mesmo de outro
+  banco (PostgreSQL → MySQL, SQLite → SQL Server…), criando as tabelas que faltam com os tipos convertidos.
+- **Objetos do banco** na barra lateral: views, views materializadas, funções, procedures, triggers, sequences, tipos,
+  eventos e pacotes, com o código a um clique (abrir, editar, executar). **Encontrar usos** de uma tabela ou função
+  nesse código e nas consultas salvas.
+- **Editor de tabelas**: crie ou altere uma tabela (colunas, chave primária, índices, chaves estrangeiras) num
+  formulário e veja o script `CREATE` / `ALTER` do seu banco antes de aplicar (no SQLite a tabela é recriada quando
+  não há `ALTER` para a mudança).
+- **Plano de execução**: `⌘/Ctrl+E` mostra o `EXPLAIN` em árvore, com a parte do custo de cada passo ou, com ANALYZE,
+  do tempo real; leituras da tabela inteira e estimativas erradas em 10× ficam destacadas. Escritas rodadas com
+  ANALYZE são desfeitas.
+- **Comparar schemas** entre dois schemas ou conexões, mesmo de bancos diferentes, com o script de migração, e
+  **comparar dados** de duas tabelas pela chave, com o script de `INSERT` / `UPDATE` / `DELETE` que as sincroniza.
+- **Gráficos** de qualquer resultado (barras ou linhas, uma ou mais colunas numéricas), **formatador de SQL**
+  (`Shift+Alt+F`) e **gerador de dados de teste** que preenche uma tabela com valores plausíveis (nomes, e-mails,
+  cidades, datas, preços…), respeitando as chaves estrangeiras.
+- **Administração**: sessões ao vivo com cancelar / encerrar, locks e quem bloqueia quem, usuários e papéis com suas
+  permissões (e modelos de `CREATE USER` / `GRANT`) e saúde do servidor (tamanho, acerto de cache, maiores tabelas,
+  índices nunca usados) para PostgreSQL, MySQL, SQL Server, Oracle e ClickHouse (números do servidor também para
+  SQLite e DuckDB).
+- **Ajudas no editor**: avisos enquanto você digita (`UPDATE`/`DELETE` sem `WHERE`, `= NULL`, tabela inexistente,
+  `JOIN` sem `ON`), confirmação antes de rodar `UPDATE`/`DELETE` na tabela inteira, **renomear** com `F2` (todos os
+  usos do nome no script, sem mexer em strings e comentários), **modo Vim** e **histórico local** de cada aba de
+  consulta, com diff e restauração.
 - Histórico por conexão, consultas salvas, busca rápida (`⌘/Ctrl+P`), abas e a lista de todos os atalhos de teclado
   (`⌘/Ctrl+Shift+/` ou o botão de teclado).
 - **Português (Brasil), English e Español**: segue o idioma do sistema; troque quando quiser pelo ícone de globo.
@@ -216,7 +243,8 @@ o que você já tinha está no primeiro.
   fora da pasta do workspace. Você escolhe quais conexões trazer, para o workspace atual
   ou um novo. As senhas salvas vêm junto quando a ferramenta as guarda nos próprios arquivos (DBeaver, Beekeeper,
   DbGate, Navicat, HeidiSQL); as que estão no chaveiro do sistema ficam lá. Scripts do DBeaver e favoritas do
-  Beekeeper viram consultas salvas. Túneis SSH ainda não são suportados e aparecem sinalizados.
+  Beekeeper viram consultas salvas. As configurações de túnel SSH vêm junto; quando a ferramenta só indica que
+  havia um túnel, a conexão aparece sinalizada para você completar.
 - **Senhas e tokens nunca saem do seu computador**: ficam fora das exportações e do repositório. Em outra máquina você
   digita cada senha uma vez. Repositórios públicos são recusados.
 
@@ -255,8 +283,10 @@ electron/
   drivers/        sqlite, postgres (pg), mysql (mysql2), libsql, mssql (tedious), oracle (oracledb),
                   clickhouse, trino, firebird (node-firebird), duckdb (@duckdb/node-api),
                   snowflake, bigquery, mongodb, redis (ioredis), cassandra (cassandra-driver), dynamodb, surrealdb
-  lib/            banco do app, demo, backup/restore/exportação, guarda de leitura das consultas da AI
+  lib/            banco do app, demo, backup/restore/exportação, guarda de leitura das consultas da AI,
+                  objetos, administração, explain, importação/cópia, dados de teste, comparação de schemas/dados
 shared/
+  ddl.mjs         geração de CREATE / ALTER e conversão de tipos entre bancos
   engines.mjs     engines de banco: família, padrões e capacidades
   sql.mjs         separador de instruções (utility e renderer)
   i18n.mjs        traduções de todos os processos + locales/en.mjs, locales/es.mjs

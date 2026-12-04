@@ -66,6 +66,7 @@ function newSession(saved, info, tx) {
     key: info.sId,
     connection: { saved, ...info }, // { saved, sId, version, database, schema, dialect, engine, caps }
     tables: [],
+    objects: [], // functions, procedures, triggers… (see electron/lib/objects.cjs)
     schemaMap: {},
     tabs: [],
     activeTabId: null,
@@ -80,6 +81,8 @@ function newSession(saved, info, tx) {
 }
 
 export const sessionBySId = (sId) => store.sessions.find((s) => s.key === sId) || null
+// How a session is named on screen (connection name, else its database).
+export const sessionLabel = (s) => s?.connection?.saved?.name || s?.connection?.database || t('Conexão')
 export const isFocused = (s) => store.panes[store.focus] === s?.key
 
 // Put a session on screen in pane `pane` (0 left, 1 right; 1 splits the
@@ -164,7 +167,7 @@ function setPref(saved, prefs) {
 // --- open tabs, saved per connection ------------------------------------------------
 const tabState = (s) => (tab) =>
   tab.type === 'query'
-    ? { type: 'query', title: tab.title, sql: tab.sql, savedId: tab.savedId ?? null, active: tab.id === s.activeTabId || undefined }
+    ? { type: 'query', title: tab.title, sql: tab.sql, savedId: tab.savedId ?? null, uid: tab.uid, active: tab.id === s.activeTabId || undefined }
     : tab.type === 'table'
       ? { type: 'table', title: tab.title, table: tab.table, schema: tab.schema ?? null, kind: tab.kind, view: tab.view, active: tab.id === s.activeTabId || undefined }
       : { type: 'er', title: tab.title, scope: tab.scope, active: tab.id === s.activeTabId || undefined }
@@ -194,7 +197,7 @@ function restoreTabs(s, saved) {
   let active = null
   for (const x of list) {
     const tab =
-      x.type === 'query' ? addTab(s, { type: 'query', title: x.title, sql: x.sql || '', savedId: x.savedId ?? null, dirty: false })
+      x.type === 'query' ? addTab(s, { type: 'query', title: x.title, sql: x.sql || '', savedId: x.savedId ?? null, uid: x.uid || newUid(), dirty: false })
       : x.type === 'table' ? addTab(s, { type: 'table', title: x.title, table: x.table, schema: x.schema ?? null, kind: x.kind, view: x.view || 'data' })
       : x.type === 'er' ? addTab(s, { type: 'er', title: x.title, scope: x.scope })
       : null
@@ -365,6 +368,27 @@ function finishJob(job) {
   const r = job.result
   if (job.kind === 'backup') toast(`${t('Backup concluído')} · ${t('{n} linha|{n} linhas', { n: r.rows })} · ${formatBytes(r.size)}`, 'success', 8000, show(r.file))
   if (job.kind === 'export') toast(`${t('Exportação concluída')} · ${t('{n} linha|{n} linhas', { n: r.rows })}`, 'success', 8000, show(r.file || r.files[0]))
+  if (job.kind === 'import') {
+    toast(`${t('Importação concluída')} · ${t('{n} linha|{n} linhas', { n: r.rows })}${r.errors?.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`, r.errors?.length ? 'error' : 'success', 8000)
+    const s = sessionBySId(jobSession.get(job.id))
+    if (s) {
+      refreshEntities(s).catch(() => {})
+      s.txVersion++
+    }
+  }
+  if (job.kind === 'mock') {
+    toast(`${t('Dados de teste gerados')} · ${t('{n} linha|{n} linhas', { n: r.rows })}`, 'success', 6000)
+    const s = sessionBySId(jobSession.get(job.id))
+    if (s) s.txVersion++
+  }
+  if (job.kind === 'transfer') {
+    toast(`${t('Cópia concluída')} · ${t('{n} linha|{n} linhas', { n: r.tables.reduce((a, x) => a + x.rows, 0) })}`, 'success', 8000)
+    const target = sessionBySId(jobTarget.get(job.id))
+    if (target) {
+      refreshEntities(target).catch(() => {})
+      target.txVersion++
+    }
+  }
   if (job.kind === 'restore') {
     toast(`${t('Restore concluído')} · ${t('{n} instrução|{n} instruções', { n: r.statements })}${r.errors.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`, r.errors.length ? 'error' : 'success', 8000)
     const s = sessionBySId(jobSession.get(job.id))
@@ -378,11 +402,14 @@ function finishJob(job) {
 }
 
 
+const jobTarget = new Map() // jobId -> sId of the other connection (transfer)
+
 export async function startJob(s, handler, args) {
   // Dialog state is reactive (Proxy), which structured clone refuses: send plain data.
   const plain = JSON.parse(JSON.stringify(args))
   const { jobId } = await call(handler, { sId: s.key, ...plain })
   jobSession.set(jobId, s.key)
+  if (plain.targetSId) jobTarget.set(jobId, plain.targetSId)
   return jobId
 }
 
@@ -405,6 +432,7 @@ export async function refreshEntities(s) {
   // PostgreSQL lists only the chosen schema; MySQL lists the current database.
   s.tables = await call('conn/listTables', { sId, schema: s.connection.schema ?? null })
   s.schemaMap = await call('conn/schemaMap', { sId }).catch(() => ({}))
+  s.objects = caps(s).sql === false ? [] : await call('objects/list', { sId, schema: s.connection.schema ?? null }).catch(() => [])
 }
 
 function addTab(s, tab) {
@@ -414,9 +442,46 @@ function addTab(s, tab) {
   return tab
 }
 
+// Query tabs carry a uid: their local history (versions of the SQL) is kept under it.
+export const newUid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random())
+
 export function newQueryTab(s, sql = '', title, savedId = null) {
   const n = s.tabs.filter((t) => t.type === 'query').length + 1
-  return addTab(s, { type: 'query', title: title || t('Consulta #{n}', { n }), sql, savedId, dirty: false })
+  return addTab(s, { type: 'query', title: title || t('Consulta #{n}', { n }), sql, savedId, uid: newUid(), dirty: false })
+}
+
+// The code of a function, trigger, view… in a new query tab, ready to edit and run.
+export async function openObjectSource(s, obj) {
+  try {
+    const sql = await call('objects/source', { sId: s.key, obj: JSON.parse(JSON.stringify(obj)) })
+    if (!sql) return toast(t('O banco não devolveu o código de {name} (falta permissão?)', { name: obj.name }), 'error', 6000)
+    newQueryTab(s, sql, obj.name)
+  } catch (e) {
+    toast(e.message, 'error', 6000)
+  }
+}
+
+// Table designer: an existing table, or a new one (table = null).
+export function openDesignTab(s, table = null) {
+  if (table) {
+    const existing = s.tabs.find((x) => x.type === 'design' && x.table === table.name && x.schema === (table.schema ?? null))
+    if (existing) return (s.activeTabId = existing.id)
+  }
+  return addTab(s, { type: 'design', title: table ? t('Editar {name}', { name: table.name }) : t('Nova tabela'), table: table?.name ?? null, schema: table?.schema ?? s.connection.schema ?? null })
+}
+
+// One admin tab per connection (sessions, locks, users, server).
+export function openAdminTab(s, view = 'sessions') {
+  const existing = s.tabs.find((x) => x.type === 'admin')
+  if (existing) {
+    existing.view = view
+    return (s.activeTabId = existing.id)
+  }
+  return addTab(s, { type: 'admin', title: t('Administração'), view })
+}
+
+export function openCompareTab(s) {
+  return addTab(s, { type: 'compare', title: t('Comparar schemas') })
 }
 
 export function openTableTab(s, table, view = 'data') {

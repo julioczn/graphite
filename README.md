@@ -45,6 +45,30 @@
 - **ER diagram** with automatic layout, inferred relations, search, keys-only mode and SVG/PNG export.
 - **Backup and restore** in `.sql` / `.sql.gz` without `pg_dump` or `mysqldump`, streamed, with progress and cancel.
 - **Export** tables or full query results to CSV, JSON, JSON Lines or SQL `INSERT`s, with no row limit.
+- **Import** CSV, TSV, JSON, JSON Lines or Excel (`.xlsx`) into a table, existing or created from the file: column
+  mapping, decimal comma and day/month dates detected, empty-as-NULL, all-or-nothing or skipping bad rows.
+- **Copy between connections**: tables or a query result from one open connection to another, across engines
+  (PostgreSQL → MySQL, SQLite → SQL Server…), creating the missing tables with mapped types.
+- **Database objects** in the sidebar: views, materialized views, functions, procedures, triggers, sequences, types,
+  events and packages, with their code one click away (open, edit, run). **Find usages** of a table or function in
+  that code and in saved queries.
+- **Table designer**: create or change a table (columns, primary key, indexes, foreign keys) in a form and see the
+  `CREATE` / `ALTER` script for your engine before applying it (SQLite tables are rebuilt when it has no `ALTER` for
+  the change).
+- **Query plans**: `⌘/Ctrl+E` shows `EXPLAIN` as a tree with each step's share of the cost or, with ANALYZE, of the
+  real time; full scans and row estimates off by 10× stand out. Writes run under ANALYZE are rolled back.
+- **Schema compare** between two schemas or connections, even of different engines, with the migration script, and
+  **data compare** of two tables by key with the `INSERT` / `UPDATE` / `DELETE` script that syncs them.
+- **Charts** from any result (bars or lines, one or more numeric columns), a **SQL formatter** (`Shift+Alt+F`) and a
+  **test data generator** that fills a table with plausible values (names, e-mails, cities, dates, prices…),
+  following foreign keys.
+- **Administration**: live sessions with cancel / end, locks and who blocks whom, users and roles with their grants
+  (and `CREATE USER` / `GRANT` templates), and server health (size, cache hit rate, largest tables, unused indexes)
+  for PostgreSQL, MySQL, SQL Server, Oracle and ClickHouse (server numbers also for SQLite and DuckDB).
+- **Editor helpers**: hints while you type (`UPDATE`/`DELETE` without `WHERE`, `= NULL`, unknown tables, `JOIN`
+  without `ON`), a confirmation before running a whole-table `UPDATE`/`DELETE`, **rename** with `F2` (every use of
+  the name in the script, strings and comments left alone), **Vim mode**, and a **local history** of each query tab
+  with a diff and restore.
 - History per connection, saved queries, quick search (`⌘/Ctrl+P`), tabs, and the full list of keyboard shortcuts
   (`⌘/Ctrl+Shift+/` or the keyboard button).
 - **English, Português (Brasil) and Español**: follows the system language, switch any time from the globe icon.
@@ -211,8 +235,8 @@ you had before is in the first one.
   SQLTools / Azure Data Studio on this machine, or reads a file you pick (also Navicat `.ncx` and HeidiSQL exported
   settings). Every DBeaver project counts, including ones kept outside its workspace folder. Pick which connections to bring, into the current workspace or a new one. Saved passwords come along
   when the tool keeps them in its own files (DBeaver, Beekeeper, DbGate, Navicat, HeidiSQL); those in the system
-  keychain stay there. DBeaver scripts and Beekeeper favorites become saved queries. SSH tunnels aren't supported yet
-  and are flagged.
+  keychain stay there. DBeaver scripts and Beekeeper favorites become saved queries. SSH tunnel settings come along;
+  when a tool only says a tunnel was used, the connection is flagged so you can fill it in.
 - **Passwords and tokens never leave your machine**: they're stripped from exports and from the repository. On
   another machine you type each password once. Public repositories are refused.
 
@@ -250,8 +274,10 @@ electron/
   drivers/        sqlite, postgres (pg), mysql (mysql2), libsql, mssql (tedious), oracle (oracledb),
                   clickhouse, trino, firebird (node-firebird), duckdb (@duckdb/node-api),
                   snowflake, bigquery, mongodb, redis (ioredis), cassandra (cassandra-driver), dynamodb, surrealdb
-  lib/            app database, demo, backup/restore/export, read-only guard for AI queries
+  lib/            app database, demo, backup/restore/export, read-only guard for AI queries,
+                  objects, admin, explain, import/transfer, test data, schema/data compare
 shared/
+  ddl.mjs         CREATE / ALTER generation and type mapping between engines
   engines.mjs     database engines: family, defaults and capabilities
   sql.mjs         statement splitter (utility and renderer)
   i18n.mjs        translations for every process + locales/en.mjs, locales/es.mjs

@@ -4,7 +4,8 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, placeholder, Decoration, ViewPlugin,
 } from '@codemirror/view'
-import { EditorState, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
+import { EditorState, EditorSelection, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
+import { linter, lintGutter } from '@codemirror/lint'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { sql, schemaCompletionSource, PostgreSQL, MySQL, SQLite, MSSQL, PLSQL } from '@codemirror/lang-sql'
 import { syntaxHighlighting, syntaxTree, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language'
@@ -17,6 +18,8 @@ import { snippetsFor, plain } from '../lib/snippets'
 import { withTableAliases } from '../lib/sqlAlias'
 import { activeWorkspace } from '../lib/workspaces'
 import { t, i18n } from '../lib/i18n'
+import { lintSql, formatSql, occurrences } from '../lib/sqlTools'
+import { editorPrefs } from '../lib/editorPrefs'
 
 const props = defineProps({
   modelValue: String,
@@ -24,12 +27,54 @@ const props = defineProps({
   schema: Object,
   readOnly: Boolean,
 })
-const emit = defineEmits(['update:modelValue', 'run', 'runCurrent', 'save'])
+const emit = defineEmits(['update:modelValue', 'run', 'runCurrent', 'save', 'explain'])
 
 const host = ref(null)
 let view
 const langConf = new Compartment()
 const placeholderConf = new Compartment()
+const vimConf = new Compartment()
+const lintConf = new Compartment()
+
+// Lint hints (lib/sqlTools.js): whole-table writes, = NULL, unknown tables…
+function lintExt() {
+  if (!editorPrefs.lint || props.readOnly) return []
+  return [
+    linter((v) => lintSql(v.state.doc.toString(), props.dialect, props.schema), { delay: 600 }),
+    lintGutter(),
+  ]
+}
+
+// Vim bindings load on demand (the package is only needed when turned on).
+let vimMod = null
+async function vimExt() {
+  if (!editorPrefs.vim) return []
+  vimMod ||= await import('@replit/codemirror-vim')
+  return vimMod.vim({ status: true })
+}
+
+// F2: select every use of the identifier under the cursor (outside strings
+// and comments); typing then renames them all at once.
+function renameSymbol(v) {
+  const doc = v.state.doc.toString()
+  const head = v.state.selection.main.head
+  const found = occurrences(doc, head)
+  if (!found) return false
+  const main = Math.max(0, found.findIndex((o) => head >= o.from && head <= o.to))
+  v.dispatch({ selection: EditorSelection.create(found.map((o) => EditorSelection.range(o.from, o.to)), main), scrollIntoView: true })
+  return true
+}
+
+// Format the selection, or the whole script.
+function formatDoc() {
+  if (!view) return null
+  const sel = view.state.selection.main
+  const from = sel.empty ? 0 : sel.from
+  const to = sel.empty ? view.state.doc.length : sel.to
+  const r = formatSql(view.state.sliceDoc(from, to), props.dialect)
+  view.dispatch({ changes: { from, to, insert: r.text }, selection: { anchor: from + r.text.length } })
+  return r
+}
 
 // ClickHouse has no dedicated CodeMirror dialect; MySQL's (backticks) is closest.
 const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, trino: PostgreSQL, firebird: PostgreSQL, duckdb: PostgreSQL, snowflake: PostgreSQL, bigquery: MySQL, cql: PostgreSQL }
@@ -77,6 +122,23 @@ const theme = EditorView.theme({
   '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--surface-4)', border: '1px solid var(--line-3)', borderRadius: '4px' },
   '.cm-searchMatch': { backgroundColor: 'rgba(255,255,255,0.12)', outline: '1px solid #666' },
   '.cm-searchMatch-selected': { backgroundColor: 'rgba(255,255,255,0.25)' },
+  // Lint: monochrome underlines, strongest for errors.
+  '.cm-lintRange': { backgroundImage: 'none', paddingBottom: '1px' },
+  '.cm-lintRange-error': { textDecoration: 'underline wavy #f0f0f0', textUnderlineOffset: '3px', textDecorationThickness: '1px' },
+  '.cm-lintRange-warning': { textDecoration: 'underline wavy #9a9a9a', textUnderlineOffset: '3px', textDecorationThickness: '1px' },
+  '.cm-lintRange-info': { textDecoration: 'underline dotted #6b6b6b', textUnderlineOffset: '3px' },
+  '.cm-gutter-lint': { width: '12px' },
+  '.cm-lint-marker': { width: '8px', height: '8px', margin: '5px 2px 0', borderRadius: '50%', content: 'none' },
+  '.cm-lint-marker-error': { backgroundColor: '#f0f0f0' },
+  '.cm-lint-marker-warning': { backgroundColor: '#8a8a8a' },
+  '.cm-lint-marker-info': { backgroundColor: 'transparent', border: '1px solid #6b6b6b' },
+  '.cm-tooltip-lint': { padding: '2px 0' },
+  '.cm-diagnostic': { padding: '4px 10px', borderLeft: '3px solid #8a8a8a', color: 'var(--fg)', fontSize: '12px' },
+  '.cm-diagnostic-error': { borderLeftColor: '#f0f0f0' },
+  '.cm-diagnostic-info': { borderLeftColor: '#5a5a5a' },
+  '.cm-vim-panel': { padding: '0 8px', fontFamily: 'var(--mono)', fontSize: '12px' },
+  '.cm-fat-cursor': { backgroundColor: 'rgba(255,255,255,0.55) !important', color: '#000 !important' },
+  '&:not(.cm-focused) .cm-fat-cursor': { backgroundColor: 'transparent !important', outline: '1px solid #aaa' },
 }, { dark: true })
 
 function statementAt(doc, pos) {
@@ -156,7 +218,10 @@ onMounted(() => {
     state: EditorState.create({
       doc: props.modelValue || '',
       extensions: [
+        vimConf.of([]),
+        EditorState.allowMultipleSelections.of(true),
         lineNumbers(),
+        lintConf.of(lintExt()),
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
@@ -176,6 +241,9 @@ onMounted(() => {
           { key: 'Mod-Enter', run: () => (emit('run'), true) },
           { key: 'Mod-Shift-Enter', run: () => (emit('runCurrent'), true) },
           { key: 'Mod-s', run: () => (emit('save'), true) },
+          { key: 'F2', run: renameSymbol },
+          { key: 'Shift-Alt-f', run: () => (formatDoc(), true) },
+          { key: 'Mod-e', run: () => (emit('explain'), true) },
         ])),
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
@@ -187,8 +255,13 @@ onMounted(() => {
 })
 
 watch(() => [props.schema, props.dialect, activeWorkspace()?.snippets], () => {
-  view?.dispatch({ effects: langConf.reconfigure(language()) })
+  view?.dispatch({ effects: [langConf.reconfigure(language()), lintConf.reconfigure(lintExt())] })
 })
+watch(() => editorPrefs.lint, () => view?.dispatch({ effects: lintConf.reconfigure(lintExt()) }))
+watch(() => editorPrefs.vim, async () => {
+  const ext = await vimExt()
+  view?.dispatch({ effects: vimConf.reconfigure(ext) })
+}, { immediate: false })
 
 // Snippet titles, tab-stop names and the placeholder follow the language.
 watch(() => i18n.locale, () => {
@@ -202,9 +275,20 @@ watch(() => props.modelValue, (v) => {
 })
 
 onBeforeUnmount(() => view?.destroy())
+onMounted(async () => {
+  if (editorPrefs.vim) view?.dispatch({ effects: vimConf.reconfigure(await vimExt()) })
+})
 
 defineExpose({
   focus: () => view?.focus(),
+  format: formatDoc,
+  rename: () => view && (view.focus(), renameSymbol(view)),
+  // Restore a version of the script (local history) as one undoable change.
+  replaceAll(text) {
+    if (!view) return
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
+    view.focus()
+  },
   // Expand a snippet template: over the selection, or on a new line below the
   // cursor when its line already has text.
   insertSnippet(body) {
