@@ -1,99 +1,158 @@
 // Utility process: owns every database connection.
 // Renderers send { id, name, args } over a MessagePort; we answer with
 // "<area>/<action>" convention (conn/listTables, query/run, app/history...).
-const path = require("node:path");
-const appdb = require("./lib/appdb.cjs");
-const { ensureDemo } = require("./lib/demo.cjs");
-const { splitStatements, commandOf } = require("./lib/sql.cjs");
-const { Session } = require("./lib/session.cjs");
-const { startJob, cancelJob } = require("./lib/jobs.cjs");
-const { backup } = require("./lib/dump.cjs");
-const { restore } = require("./lib/restore.cjs");
-const { exportData } = require("./lib/exporter.cjs");
-const aiquery = require("./lib/aiquery.cjs");
-const objects = require("./lib/objects.cjs");
-const admin = require("./lib/admin.cjs");
-const { explain, canAnalyze } = require("./lib/explain.cjs");
-const importer = require("./lib/importer.cjs");
-const { transfer } = require("./lib/transfer.cjs");
-const mock = require("./lib/mock.cjs");
-const { compareSchemas, compareData } = require("./lib/compare.cjs");
-const ddl = require("../shared/ddl.mjs");
-const i18n = require("../shared/i18n.mjs");
+import path from "node:path";
+import type { MessagePortMain } from "electron";
+import * as appdb from "./lib/appdb.cts";
+import { ensureDemo } from "./lib/demo.cts";
+import { splitStatements, commandOf } from "./lib/sql.cts";
+import type { ErFromModel, ErFromRelation } from "./lib/sql.cts";
+import { Session } from "./lib/session.cts";
+import { startJob, cancelJob } from "./lib/jobs.cts";
+import type { Job } from "./lib/jobs.cts";
+import { backup } from "./lib/dump.cts";
+import { restore } from "./lib/restore.cts";
+import { exportData } from "./lib/exporter.cts";
+import * as aiquery from "./lib/aiquery.cts";
+import * as objects from "./lib/objects.cts";
+import * as admin from "./lib/admin.cts";
+import { explain, canAnalyze } from "./lib/explain.cts";
+import * as importer from "./lib/importer.cts";
+import { transfer } from "./lib/transfer.cts";
+import * as mock from "./lib/mock.cts";
+import { compareSchemas, compareData } from "./lib/compare.cts";
+import * as ddl from "../shared/ddl.mts";
+import * as i18n from "../shared/i18n.mts";
+import type { Driver, DriverClass, DriverConfig } from "./drivers/types.cts";
 i18n.setLocale(process.env.GRAPHITE_LOCALE || i18n.DEFAULT_LOCALE);
 const { t } = i18n;
 ddl.useTranslator(t);
 
-const { engineOf } = require("../shared/engines.mjs");
+import { engineOf } from "../shared/engines.mts";
+
+// A Session plus the admin monitor's own connection (adminDriver()).
+type UtilSession = Session & { admin?: Promise<Driver> | null };
+
+// RPC: { id, name, args } in, { id, result } or { id, error } out.
+interface RpcRequest {
+  id: number;
+  name: string;
+  args?: RpcArgs;
+}
+interface RpcReply {
+  result?: unknown;
+  error?: { message: string; code?: string };
+}
+// Arguments as the renderer sent them (structured-cloned JSON); each handler
+// destructures its own.
+type RpcArgs = Record<string, any>;
+interface RpcContext {
+  port: MessagePortMain;
+}
+// args: any, so handlers with their own argument types (appdb's) fit the table.
+type Handler = (args: any, ctx: RpcContext) => unknown;
+
+/** A row of saved_queries (objects/usages). */
+interface SavedQueryRow {
+  id: number;
+  title: string;
+  sql: string;
+}
+
+/** A staged grid edit (see applyChanges). */
+interface RowChange {
+  kind: "update" | "delete";
+  table: string;
+  schema?: string | null;
+  pk: Record<string, unknown>;
+  column?: string;
+  value?: unknown;
+}
+
+/** A foreign key in the table designer's model. */
+interface DesignForeignKey {
+  name: string | undefined;
+  columns: string[];
+  refTable: string;
+  refColumns: string[];
+}
+
+/** One statement's outcome in query/run. */
+type StatementResult =
+  | { kind: "rows"; sql: string; command: string; fields: string[]; rows: unknown[]; rowCount: number; truncated: boolean; durationMs: number; edit: unknown }
+  | { kind: "affected"; sql: string; command: string; affected: number; durationMs: number }
+  | { kind: "error"; sql: string; message: string; durationMs: number };
 
 // Driver per engine family; engine-specific quirks live inside each driver
-// (driver.engine), capabilities come from shared/engines.mjs (driver.caps).
-const DRIVERS = {
-  sqlite: () => require("./drivers/sqlite.cjs"),
-  postgres: () => require("./drivers/postgres.cjs"),
-  mysql: () => require("./drivers/mysql.cjs"),
-  libsql: () => require("./drivers/libsql.cjs"),
-  mssql: () => require("./drivers/mssql.cjs"),
-  oracle: () => require("./drivers/oracle.cjs"),
-  clickhouse: () => require("./drivers/clickhouse.cjs"),
-  trino: () => require("./drivers/trino.cjs"),
-  firebird: () => require("./drivers/firebird.cjs"),
-  duckdb: () => require("./drivers/duckdb.cjs"),
-  snowflake: () => require("./drivers/snowflake.cjs"),
-  bigquery: () => require("./drivers/bigquery.cjs"),
-  mongo: () => require("./drivers/mongodb.cjs"),
-  redis: () => require("./drivers/redis.cjs"),
-  cql: () => require("./drivers/cassandra.cjs"),
-  partiql: () => require("./drivers/dynamodb.cjs"),
-  surql: () => require("./drivers/surrealdb.cjs"),
+// (driver.engine), capabilities come from shared/engines.mts (driver.caps).
+// Each module sets module.exports to its class (loaded lazily, by its emitted
+// .cjs name); every class is declared `implements Driver`.
+const DRIVERS: Record<string, () => DriverClass> = {
+  sqlite: () => require("./drivers/sqlite.cjs") as DriverClass,
+  postgres: () => require("./drivers/postgres.cjs") as DriverClass,
+  mysql: () => require("./drivers/mysql.cjs") as DriverClass,
+  libsql: () => require("./drivers/libsql.cjs") as DriverClass,
+  mssql: () => require("./drivers/mssql.cjs") as DriverClass,
+  oracle: () => require("./drivers/oracle.cjs") as DriverClass,
+  clickhouse: () => require("./drivers/clickhouse.cjs") as DriverClass,
+  trino: () => require("./drivers/trino.cjs") as DriverClass,
+  firebird: () => require("./drivers/firebird.cjs") as DriverClass,
+  duckdb: () => require("./drivers/duckdb.cjs") as DriverClass,
+  snowflake: () => require("./drivers/snowflake.cjs") as DriverClass,
+  bigquery: () => require("./drivers/bigquery.cjs") as DriverClass,
+  mongo: () => require("./drivers/mongodb.cjs") as DriverClass,
+  redis: () => require("./drivers/redis.cjs") as DriverClass,
+  cql: () => require("./drivers/cassandra.cjs") as DriverClass,
+  partiql: () => require("./drivers/dynamodb.cjs") as DriverClass,
+  surql: () => require("./drivers/surrealdb.cjs") as DriverClass,
 };
 // Rows a query result carries back to the window (the renderer picks the
 // limit, see ROW_LIMITS in src/lib/store.js); the rest is only counted.
 const DEFAULT_ROWS = 100;
 const MAX_ROWS = 50000;
-const rowLimit = (n) => Math.min(MAX_ROWS, Math.max(1, Math.floor(Number(n)) || DEFAULT_ROWS));
+const rowLimit = (n: unknown): number => Math.min(MAX_ROWS, Math.max(1, Math.floor(Number(n)) || DEFAULT_ROWS));
 
 const userData =
   process.env.GRAPHITE_USER_DATA || path.join(process.cwd(), ".graphite");
 const db = appdb.open(userData);
-const tunnel = require("./lib/tunnel.cjs");
+import * as tunnel from "./lib/tunnel.cts";
 tunnel.setStore(userData);
-const sessions = new Map(); // sId -> Session
+const sessions = new Map<string, UtilSession>(); // sId -> Session
 let nextSession = 1;
 
-function makeDriver(config) {
+function makeDriver(config: DriverConfig): Driver {
   const engine = engineOf(config.type);
   const load = engine && (DRIVERS[engine.id] || DRIVERS[engine.family]);
   if (!load) throw new Error(t("Tipo de conexão não suportado: {type}", { type: config.type }));
   const Driver = load();
   const d = new Driver(config);
-  d.engine = engine.id;
-  d.caps = { ...engine.caps };
+  d.engine = engine!.id;
+  d.caps = { ...engine!.caps };
   // Through an SSH tunnel: connect() opens it first (lib/tunnel.cjs).
   if (tunnel.wants(config)) {
-    if (!engine.caps.ssh) throw new Error(t("{engine} não suporta túnel SSH.", { engine: engine.label }));
+    if (!engine!.caps.ssh) throw new Error(t("{engine} não suporta túnel SSH.", { engine: engine!.label }));
     tunnel.wrap(d, config, engine);
   }
   return d;
 }
 
-function session(sId) {
+function session(sId: string): UtilSession {
   const s = sessions.get(sId);
   if (!s) throw new Error(t("Conexão não está aberta"));
   return s;
 }
 
-const driver = (sId) => session(sId).driver;
+const driver = (sId: string): Driver => session(sId).driver;
 
 // Jobs get their own connection on the same database / schema, so a long
 // backup or restore neither blocks the editor nor mixes with its transaction.
-async function jobDriver(sId) {
+async function jobDriver(sId: string): Promise<Driver> {
   const s = session(sId);
   const d = makeDriver(s.driver.sourceConfig || s.driver.config);
   await d.connect();
   try {
     const schema = await s.driver.currentSchema();
-    if (schema && d.dialect !== "sqlite") await d.useSchema(schema);
+    if (schema && d.dialect !== "sqlite") await d.useSchema!(schema);
   } catch (e) {
     await d.disconnect();
     throw e;
@@ -101,7 +160,7 @@ async function jobDriver(sId) {
   return d;
 }
 
-function withJobDriver(sId, fn) {
+function withJobDriver<T>(sId: string, fn: (d: Driver, job: Job) => Promise<T>): (job: Job) => Promise<T> {
   return async (job) => {
     const d = await jobDriver(sId);
     try {
@@ -113,7 +172,7 @@ function withJobDriver(sId, fn) {
 }
 
 // Two job connections at once (transfer, compare): source and target.
-async function withTwoJobDrivers(sIdA, sIdB, fn) {
+async function withTwoJobDrivers<T>(sIdA: string, sIdB: string, fn: (a: Driver, b: Driver) => Promise<T>): Promise<T> {
   const a = await jobDriver(sIdA);
   try {
     const b = await jobDriver(sIdB);
@@ -130,7 +189,7 @@ async function withTwoJobDrivers(sIdA, sIdB, fn) {
 // The admin monitor's own connection (sessions, locks, kill), opened on first
 // use and closed with the session: it answers while the editor's connection
 // is busy, and can cancel that very query.
-async function adminDriver(sId) {
+async function adminDriver(sId: string): Promise<Driver> {
   const s = session(sId);
   if (s.admin) return s.admin;
   s.admin = (async () => {
@@ -143,7 +202,7 @@ async function adminDriver(sId) {
 }
 
 // The editor connection's id on the server, so the monitor can point at it.
-function selfPid(d) {
+function selfPid(d: Driver): number | null {
   if (d.dialect === "postgres") return d.client?.processID ?? null;
   if (d.dialect === "mysql") return d.conn?.threadId ?? null;
   return null;
@@ -151,17 +210,17 @@ function selfPid(d) {
 
 // Read-only work on the session's connection: inside a savepoint when a
 // PostgreSQL transaction is open, so an error doesn't abort it.
-const readOnSession = (sId, fn) => {
+const readOnSession = <T,>(sId: string, fn: (d: Driver) => T | Promise<T>): Promise<T> => {
   const s = session(sId);
   return s.guarded(() => fn(s.driver));
 };
 
 // Run fn in a transaction that is always rolled back (EXPLAIN ANALYZE of a
 // write): a savepoint inside an open transaction, else BEGIN … ROLLBACK.
-async function rolledBack(s, fn) {
+async function rolledBack<T>(s: UtilSession, fn: () => Promise<T>): Promise<T> {
   const d = s.driver;
   if (s.inTx) {
-    if (!d.caps.savepoints && d.dialect !== "mysql" && d.dialect !== "mssql") throw new Error(t("Há uma transação aberta: faça commit ou rollback antes"));
+    if (!d.caps!.savepoints && d.dialect !== "mysql" && d.dialect !== "mssql") throw new Error(t("Há uma transação aberta: faça commit ou rollback antes"));
     const name = "graphite_explain";
     await d.execute(d.dialect === "mssql" ? `save transaction ${name}` : `savepoint ${name}`);
     try {
@@ -184,20 +243,20 @@ const READ_COMMANDS = new Set(["SELECT", "WITH", "VALUES", "TABLE", "SHOW"]);
 // result built from a join can write to several tables in one go.
 // change: { kind: 'update', table, schema, pk: {col: val}, column, value }
 //       | { kind: 'delete', table, schema, pk }
-function applyChanges(s, changes) {
+function applyChanges(s: UtilSession, changes: RowChange[]): Promise<number> {
   const d = s.driver;
   // Non-SQL engines (MongoDB, Redis) apply grid edits with their own commands.
-  if (d.applyChanges) return s.lock(() => d.applyChanges(changes));
+  if (d.applyChanges) return s.lock(() => d.applyChanges!(changes));
   return s.lock(() =>
     s.atomic(async () => {
       let affected = 0;
       for (const ch of changes) {
-        const params = [];
-        const bind = (v) => (params.push(v), d.placeholder(params.length));
+        const params: unknown[] = [];
+        const bind = (v: unknown) => (params.push(v), d.placeholder(params.length));
         const from = d.qualified(ch.table, ch.schema);
         const set =
           ch.kind === "update"
-            ? `${d.quote(ch.column)} = ${bind(ch.value)}`
+            ? `${d.quote(ch.column!)} = ${bind(ch.value)}`
             : null;
         const where = Object.entries(ch.pk)
           .map(([k, v]) =>
@@ -231,10 +290,10 @@ function applyChanges(s, changes) {
 }
 
 // ON DELETE of each foreign key (the ER model doesn't carry it).
-const PG_RULE = { a: "NO ACTION", r: "RESTRICT", c: "CASCADE", n: "SET NULL", d: "SET DEFAULT" };
-async function withDeleteRules(d, table, schema, fks) {
+const PG_RULE: Record<string, string> = { a: "NO ACTION", r: "RESTRICT", c: "CASCADE", n: "SET NULL", d: "SET DEFAULT" };
+async function withDeleteRules(d: Driver, table: string, schema: string | null | undefined, fks: DesignForeignKey[]): Promise<(DesignForeignKey & { onDelete?: string })[]> {
   if (!fks.length) return fks;
-  const rules = new Map();
+  const rules = new Map<string | undefined, string>();
   try {
     if (d.dialect === "postgres") {
       const r = await d.execute(
@@ -254,7 +313,7 @@ async function withDeleteRules(d, table, schema, fks) {
     } else if (d.dialect === "sqlite") {
       const r = await d.execute(`select "table", "from", on_delete from pragma_foreign_key_list(?)`, [table], { raw: true });
       for (const fk of fks) {
-        const hit = r.rows.find((x) => x[0] === fk.refTable && fk.columns.includes(x[1]));
+        const hit = r.rows.find((x: any[]) => x[0] === fk.refTable && fk.columns.includes(x[1]));
         if (hit) rules.set(fk.name, hit[2]);
       }
     }
@@ -264,7 +323,7 @@ async function withDeleteRules(d, table, schema, fks) {
   return fks.map((f) => ({ ...f, onDelete: rules.get(f.name) || "NO ACTION" }));
 }
 
-const handlers = {
+const handlers: Record<string, Handler> = {
   ...appdb.handlers(db),
 
   "app/demoPath": () => ensureDemo(userData),
@@ -289,7 +348,7 @@ const handlers = {
     const s = new Session(d);
     try {
       // A remembered "manual" mode doesn't apply to engines without it.
-      await s.setAutoCommit(autoCommit || !d.caps.manualMode);
+      await s.setAutoCommit(autoCommit || !d.caps!.manualMode);
     } catch (e) {
       await d.disconnect();
       throw e;
@@ -325,7 +384,7 @@ const handlers = {
         throw new Error(
           t("Há uma transação aberta: faça commit ou rollback antes"),
         );
-      await s.driver.useSchema(schema);
+      await s.driver.useSchema!(schema);
       s.pkCache.clear();
       return {
         schema: await s.driver.currentSchema(),
@@ -347,7 +406,8 @@ const handlers = {
       const [columns, indexes, er] = await Promise.all([
         d.listColumns(table, schema ?? undefined),
         d.listIndexes(table, schema ?? undefined).catch(() => []),
-        d.erModel(schema ?? (await d.currentSchema())).catch(() => ({ relations: [] })),
+        // Drivers build the model with lib/sql erFrom(): relations carry from / to.
+        (d.erModel!(schema ?? (await d.currentSchema())) as unknown as Promise<ErFromModel>).catch(() => ({ relations: [] as ErFromRelation[] })),
       ]);
       return {
         columns,
@@ -363,12 +423,12 @@ const handlers = {
   // Where a name is used: object code in the database, plus saved queries.
   "objects/usages": async ({ sId, name, schema, workspaceId }) => {
     const found = await readOnSession(sId, (d) => objects.usages(d, schema ?? null, name)).catch((e) => ({ error: e.message }));
-    const saved = db
+    const saved = (db
       .prepare(`select id, title, sql from saved_queries where sql like ? ${workspaceId != null ? "and workspace_id = ?" : ""}`)
-      .all(`%${name}%`, ...(workspaceId != null ? [workspaceId] : []))
-      .filter((q) => objects.mentions(q.sql, name))
-      .map((q) => ({ kind: "saved", id: q.id, name: q.title, line: q.sql.split("\n").find((l) => objects.mentions(l, name))?.trim().slice(0, 160) || "" }));
-    return { objects: Array.isArray(found) ? found : [], error: found.error || null, saved };
+      .all(`%${name}%`, ...(workspaceId != null ? [workspaceId] : [])) as unknown as SavedQueryRow[])
+      .filter((q: SavedQueryRow) => objects.mentions(q.sql, name))
+      .map((q: SavedQueryRow) => ({ kind: "saved", id: q.id, name: q.title, line: q.sql.split("\n").find((l) => objects.mentions(l, name))?.trim().slice(0, 160) || "" }));
+    return { objects: Array.isArray(found) ? found : [], error: (found as { error?: string }).error || null, saved };
   },
 
   // Server administration (lib/admin.cjs) on the monitor's own connection.
@@ -394,7 +454,7 @@ const handlers = {
       const run = () => explain(s.driver, text, { analyze: doAnalyze });
       const plan = doAnalyze && !READ_COMMANDS.has(cmd)
         ? await rolledBack(s, run)
-        : s.inTx && s.driver.caps.savepoints ? await s.savepoint("graphite_explain", run) : await run();
+        : s.inTx && s.driver.caps!.savepoints ? await s.savepoint("graphite_explain", run) : await run();
       return { ...plan, sql: text, durationMs: Math.round(performance.now() - t0), canAnalyze: canAnalyze(s.driver), rolledBack: doAnalyze && !READ_COMMANDS.has(cmd) };
     });
   },
@@ -428,8 +488,8 @@ const handlers = {
   // Schema compare: read on fresh connections so the editors stay free.
   "compare/schemas": ({ sId, schemaA, targetSId, schemaB }) =>
     withTwoJobDrivers(sId, targetSId, async (a, b) => {
-      if (schemaA && a.dialect !== "sqlite") await a.useSchema(schemaA);
-      if (schemaB && b.dialect !== "sqlite") await b.useSchema(schemaB);
+      if (schemaA && a.dialect !== "sqlite") await a.useSchema!(schemaA);
+      if (schemaB && b.dialect !== "sqlite") await b.useSchema!(schemaB);
       return compareSchemas(a, b, { schemaA: schemaA ?? (await a.currentSchema()), schemaB: schemaB ?? (await b.currentSchema()) });
     }),
   "compare/data": async (args, { port }) => {
@@ -461,7 +521,7 @@ const handlers = {
     const max = rowLimit(limit);
     return s.lock(async () => {
       const statements = splitStatements(sql, s.driver.dialect);
-      const results = [];
+      const results: StatementResult[] = [];
       for (const st of statements) {
         const t0 = performance.now();
         try {
@@ -525,7 +585,7 @@ const handlers = {
   // ER diagram model of the current database / schema.
   "er/model": async ({ sId }) => {
     const d = driver(sId);
-    return d.erModel(await d.currentSchema());
+    return d.erModel!(await d.currentSchema());
   },
 
   "backup/start": async (args, { port }) => {
@@ -539,7 +599,7 @@ const handlers = {
         : undefined;
     const label =
       s.driver.dialect === "sqlite"
-        ? path.basename(s.driver.config.file)
+        ? path.basename(s.driver.config.file!)
         : current || (await s.driver.database());
     return startJob(
       port,
@@ -623,7 +683,7 @@ const handlers = {
     if (d.page) {
       const t0 = performance.now();
       return session(sId).lock(async () => ({
-        ...(await d.page({ table, schema, limit: Number(limit), offset: Number(offset), orderBy, dir, where: where?.trim() || "" })),
+        ...(await d.page!({ table, schema, limit: Number(limit), offset: Number(offset), orderBy, dir, where: where?.trim() || "" })),
         durationMs: Math.round(performance.now() - t0),
       }));
     }
@@ -654,13 +714,13 @@ const handlers = {
     const s = session(sId);
     const affected = await applyChanges(
       s,
-      changes.map((ch) => ({ ...ch, table, schema })),
+      changes.map((ch: RowChange) => ({ ...ch, table, schema })),
     );
     return { affected, tx: s.tx };
   },
 };
 
-function reply(port, id, payload) {
+function reply(port: MessagePortMain, id: number, payload: RpcReply): void {
   try {
     port.postMessage({ id, ...payload });
   } catch (e) {
@@ -671,8 +731,8 @@ function reply(port, id, payload) {
   }
 }
 
-function listen(port) {
-  port.on("message", async ({ data }) => {
+function listen(port: MessagePortMain): void {
+  port.on("message", async ({ data }: { data: RpcRequest }) => {
     const { id, name, args } = data;
     const fn = handlers[name];
     if (!fn)

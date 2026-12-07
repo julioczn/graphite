@@ -13,10 +13,35 @@ import { t } from './i18n'
 import { store } from './store'
 import { activeWorkspace } from './workspaces'
 
+/** A snippet as the picker and the editor's completion list it. */
+export interface SnippetItem {
+  group: string
+  trigger: string
+  title: string
+  body: string
+  /** One of the workspace's own snippets. */
+  own?: boolean
+}
+
+/** A column as tableSnippets() needs it (conn/listColumns). */
+export interface SnippetColumn {
+  name: string
+  type?: string
+  nullable?: boolean
+  primary?: boolean
+  auto?: boolean
+  /** "table(column)" of the foreign key, if any. */
+  references?: string | null
+  refSchema?: string | null
+}
+
+/** One body for every dialect, or one per dialect (missing: not offered there). */
+type Template = string | Record<string, string>
+
 // SQL Server and Oracle have no LIMIT: rewrite the templates' row limits.
 //   SQL Server: SELECT TOP n … / OFFSET … ROWS FETCH NEXT … ROWS ONLY
 //   Oracle:     … FETCH FIRST n ROWS ONLY / OFFSET … ROWS FETCH NEXT … ROWS ONLY
-export function withLimit(text, dialect) {
+export function withLimit(text: string, dialect: string | null | undefined) {
   // Trino has LIMIT but puts OFFSET first.
   if (dialect === 'trino') return text.replace(/\nLIMIT (\d+) OFFSET (\d+);/, '\nOFFSET $2 LIMIT $1;')
   if (dialect !== 'mssql' && dialect !== 'oracle' && dialect !== 'firebird') return text
@@ -34,7 +59,7 @@ export function withLimit(text, dialect) {
 // where a dialect may be missing (snippet not offered there). Built on each
 // call so titles follow the current language; field names in the bodies are
 // written in Portuguese and translated by localizeFields().
-const groups = () => [
+const groups = (): [string, [string, string, Template][]][] => [
   [t('Consulta'), [
     ['sel', t('SELECT básico'), 'SELECT ${*}\nFROM ${tabela}\nWHERE ${condicao}\nORDER BY ${coluna}\nLIMIT 100;${}'],
     ['seld', 'SELECT DISTINCT', 'SELECT DISTINCT ${coluna}\nFROM ${tabela}\nORDER BY ${coluna};${}'],
@@ -145,7 +170,7 @@ const groups = () => [
 // here (`${*}`, `${id}`, `${a_id}`, `${text}`, `${CASCADE}`, `${SELECT 1}`, dates…)
 // are SQL and stay as they are. Translations must stay valid field names: no
 // braces and no leading digit.
-const fieldNames = () => ({
+const fieldNames = (): Record<string, string> => ({
   tabela: t('tabela'),
   condicao: t('condicao'),
   coluna: t('coluna'),
@@ -180,18 +205,18 @@ const fieldNames = () => ({
 
 // Renames the tab stops only: order, empty `${}` stops and the rest of the
 // text are untouched.
-function localizeFields(body, names) {
-  return body.replace(/\$\{([^{}]*)\}/g, (m, name) => (Object.hasOwn(names, name) ? '${' + names[name] + '}' : m))
+function localizeFields(body: string, names: Record<string, string>) {
+  return body.replace(/\$\{([^{}]*)\}/g, (m, name: string) => (Object.hasOwn(names, name) ? '${' + names[name] + '}' : m))
 }
 
-export function snippetsFor(dialect) {
+export function snippetsFor(dialect: string | null | undefined) {
   const names = fieldNames()
   // The workspace's own snippets come first (Meus snippets dialog).
   const own = t('Meus snippets')
-  const out = (activeWorkspace()?.snippets || []).map((s) => ({ group: own, trigger: s.trigger, title: s.title || s.trigger, body: s.body, own: true }))
+  const out: SnippetItem[] = (activeWorkspace()?.snippets || []).map((s) => ({ group: own, trigger: s.trigger, title: s.title || s.trigger, body: s.body, own: true }))
   for (const [group, items] of groups()) {
     for (const [trigger, title, body] of items) {
-      const text = typeof body === 'string' ? body : body[dialect]
+      const text = typeof body === 'string' ? body : body[dialect as string] // (no dialect: no entry)
       if (text) out.push({ group, trigger, title, body: localizeFields(withLimit(text, dialect), names) })
     }
   }
@@ -199,30 +224,30 @@ export function snippetsFor(dialect) {
 }
 
 // A template as plain SQL: tab stops shown as their default text.
-export function plain(body) {
+export function plain(body: string) {
   return body.replace(/[#$]\{(?:\d+:?)?([^{}]*)\}/g, '$1').replace(/\\([{}])/g, '$1')
 }
 
 // One-line preview for lists.
-export const preview = (body) => plain(body).replace(/\s+/g, ' ').trim()
+export const preview = (body: string) => plain(body).replace(/\s+/g, ' ').trim()
 
 // --- generated from a table's columns ----------------------------------------
 
 // Literal text inside a template must not open a tab stop.
-const esc = (s) => String(s).replace(/[{}]/g, '\\$&')
+const esc = (s: unknown) => String(s).replace(/[{}]/g, '\\$&')
 // A tab stop showing `label`. Braces can't appear inside a field name, and a
 // name starting with a digit would be read as a numbered stop (`${1}`).
-const field = (label) => '${' + String(label).replace(/[{}\\]/g, '_').replace(/^(\d)/, '_$1') + '}'
+const field = (label: unknown) => '${' + String(label).replace(/[{}\\]/g, '_').replace(/^(\d)/, '_$1') + '}'
 
 const NUMERIC = /^(tiny|small|medium|big)?int|^integer|^number|^serial|^bigserial|^smallserial|^numeric|^decimal|^real|^float|^double|^bit\b|^year|^money|^bool/i
 
 // Placeholder for a value: quoted for text-like types, bare for numbers.
-function valueStop(col) {
+function valueStop(col: SnippetColumn) {
   return NUMERIC.test(col.type || '') ? field(col.name) : `'${field(col.name)}'`
 }
 
 // Short unique alias per table: customers → c, order_items → oi.
-function aliasFor(name, used) {
+function aliasFor(name: string, used: Set<string>) {
   const base = String(name).split(/[_\W]+/).filter(Boolean).map((w) => w[0].toLowerCase()).join('') || 't'
   let a = base
   for (let i = 2; used.has(a); i++) a = base + i
@@ -231,14 +256,14 @@ function aliasFor(name, used) {
 }
 
 // "customers(id)" → { table: 'customers', column: 'id' }
-function parseRef(ref) {
+function parseRef(ref: string | null | undefined) {
   const m = /^(.*)\(([^()]*)\)$/.exec(ref || '')
   return m ? { table: m[1], column: m[2] } : null
 }
 
-export function tableSnippets(table, columns) {
+export function tableSnippets(table: { name: string; schema?: string | null }, columns: SnippetColumn[]) {
   const target = esc(tableName(table.name, table.schema))
-  const q = (c) => esc(quoteIdent(c))
+  const q = (c: string) => esc(quoteIdent(c))
   const pk = columns.filter((c) => c.primary)
   const keyCols = pk.length ? pk : columns.slice(0, 1)
   const where = keyCols.map((c) => `${q(c.name)} = ${valueStop(c)}`).join('\n  AND ')
@@ -246,7 +271,7 @@ export function tableSnippets(table, columns) {
   // Identity / auto-increment / generated columns can't be written.
   const nonKey = columns.filter((c) => !c.primary && !c.auto)
 
-  const out = {
+  const out: { select: string; insert: string; update: string | null; delete: string; join: string | null } = {
     select: withLimit(`SELECT ${columns.map((c) => q(c.name)).join(',\n       ')}\nFROM ${target}\nLIMIT 100;${'${}'}`, store.connection?.dialect),
     insert: `INSERT INTO ${target} (${writable.map((c) => q(c.name)).join(', ')})\nVALUES (${writable.map(valueStop).join(', ')});${'${}'}`,
     update: nonKey.length
@@ -260,12 +285,12 @@ export function tableSnippets(table, columns) {
   // when the column is nullable so rows without a match are kept.
   const fks = columns.map((c) => ({ c, ref: parseRef(c.references) })).filter((x) => x.ref)
   if (fks.length) {
-    const used = new Set()
+    const used = new Set<string>()
     const me = aliasFor(table.name, used)
     const joins = fks.map(({ c, ref }) => {
-      const a = aliasFor(ref.table, used)
+      const a = aliasFor(ref!.table, used)
       const kind = c.nullable ? 'LEFT JOIN' : 'JOIN'
-      return { a, sql: `${kind} ${esc(tableName(ref.table, c.refSchema ?? table.schema))} ${a} ON ${a}.${q(ref.column)} = ${me}.${q(c.name)}` }
+      return { a, sql: `${kind} ${esc(tableName(ref!.table, c.refSchema ?? table.schema))} ${a} ON ${a}.${q(ref!.column)} = ${me}.${q(c.name)}` }
     })
     out.join = withLimit(`SELECT ${me}.*, ${joins.map((j) => `${j.a}.*`).join(', ')}\nFROM ${target} ${me}\n${joins.map((j) => j.sql).join('\n')}\nLIMIT 100;${'${}'}`, store.connection?.dialect)
   }

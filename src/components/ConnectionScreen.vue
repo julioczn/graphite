@@ -1,7 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { call, bridge } from '../lib/api'
 import { store, openConnection, toast } from '../lib/store'
+import type { ConnConfig, SavedConnection } from '../lib/store'
 import Icon from './Icon.vue'
 import LanguageMenu from './LanguageMenu.vue'
 import UpdateButton from './UpdateButton.vue'
@@ -11,11 +12,43 @@ import { t } from '../lib/i18n'
 import { shortcut } from '../lib/keys'
 import { ai } from '../lib/ai'
 import { ENGINES, engineOf } from '../../shared/engines.mts'
+import type { FormInput } from '../../shared/engines.mts'
 import { parseConnectionUrl } from '../../shared/connurl.mts'
 
-const engine = (id) => engineOf(id) || engineOf('postgres')
+/** The SSH tunnel part of the form; `port` is the text typed. */
+interface SshForm { on: boolean; host: string; port: string; user: string; auth: string; keyFile: string; secret: string }
+/** The connection form. `extra` holds the inputs of engines with their own form. */
+interface ConnForm {
+  id: number | null
+  name: string
+  type: string
+  host: string
+  port: string
+  user: string
+  password: string
+  database: string
+  file: string
+  url: string
+  extra: Record<string, string>
+  ssl: boolean
+  readOnly: boolean
+  savePassword: boolean
+  sslMode: string
+  sslCa: string
+  sslCert: string
+  sslKey: string
+  ssh: SshForm
+}
+/** SSH tunnel settings as sent to the driver; saved with `secretEnc` instead of `secret`. */
+interface SshConfig { host: string; port: number; user: string; auth: string; secret?: string; secretEnc?: string; keyFile?: string }
+/** The config the form builds (engine keys vary, see ConnConfig). */
+interface FormConfig extends ConnConfig { ssh?: SshConfig; password?: string }
+/** A saved connection as app/connections returns it (password encrypted). */
+interface SavedConn extends SavedConnection { id: number; config: FormConfig; password: string | null }
+
+const engine = (id: string) => engineOf(id) || engineOf('postgres')!
 // Oracle: the service name; SQL Server: the initial database.
-const DB_PLACEHOLDER = { postgres: 'postgres', oracle: 'FREEPDB1', mssql: 'master', trino: 'hive.default', clickhouse: 'default', firebird: '/data/app.fdb', redis: '0' }
+const DB_PLACEHOLDER: Record<string, string> = { postgres: 'postgres', oracle: 'FREEPDB1', mssql: 'master', trino: 'hive.default', clickhouse: 'default', firebird: '/data/app.fdb', redis: '0' }
 const GROUPS = computed(() => [
   { label: t('Compatíveis com MySQL'), family: 'mysql' },
   { label: t('Compatíveis com PostgreSQL'), family: 'postgres' },
@@ -26,13 +59,13 @@ const GROUPS = computed(() => [
   { label: t('SQLite e LibSQL'), family: 'sqlite' },
 ].map((g) => ({ ...g, engines: ENGINES.filter((e) => (g.families || [g.family]).includes(e.family)) })))
 
-const saved = ref([])
-const selectedId = ref(null)
+const saved = ref<SavedConn[]>([])
+const selectedId = ref<number | null>(null)
 const busy = ref('')
-const message = ref(null) // { kind, text }
+const message = ref<{ kind: 'ok' | 'error'; text: string } | null>(null)
 const form = reactive(blank())
 
-function blank(type = 'postgres') {
+function blank(type = 'postgres'): ConnForm {
   const e = engine(type)
   return {
     id: null, name: '', type,
@@ -46,7 +79,7 @@ function blank(type = 'postgres') {
 }
 
 // SSH tunnel (electron/lib/tunnel.cjs). `secret` is the password or the key's passphrase.
-function blankSsh() {
+function blankSsh(): SshForm {
   return { on: false, host: '', port: '22', user: '', auth: 'key', keyFile: '', secret: '' }
 }
 
@@ -56,16 +89,16 @@ const isUrl = computed(() => current.value.fields === 'url')
 // Engines with their own form (Snowflake, BigQuery): engine.form lists the
 // inputs; a 'secret' one is stored encrypted as the password.
 const isCustom = computed(() => Array.isArray(current.value.form))
-const customFields = computed(() => (isCustom.value ? current.value.form : []))
+const customFields = computed(() => (isCustom.value ? current.value.form! : []))
 // Labels and hints of the custom form inputs, by key.
-const FIELD_LABELS = computed(() => ({
+const FIELD_LABELS = computed<Record<string, string>>(() => ({
   account: t('Conta'), user: t('Usuário'), token: t('Token de acesso (PAT)'), warehouse: 'Warehouse', role: t('Papel (role)'),
-  database: { bigquery: t('Dataset padrão'), snowflake: t('Banco.schema') }[current.value.id] || t('Banco de dados'),
+  database: ({ bigquery: t('Dataset padrão'), snowflake: t('Banco.schema') } as Record<string, string>)[current.value.id] || t('Banco de dados'),
   url: t('URL de conexão'), password: t('Senha'), namespace: 'Namespace', secretKey: 'Secret access key', accessKey: 'Access key ID', region: t('Região'),
   keyFile: t('Chave da conta de serviço (JSON)'), project: t('ID do projeto'), location: t('Região'),
   endpoint: current.value.id === 'bigquery' ? t('Endpoint (emulador)') : 'Endpoint',
 }))
-const FIELD_HINTS = computed(() => ({
+const FIELD_HINTS = computed<Record<string, string>>(() => ({
   account: t('O identificador da conta, como aparece na URL: <conta>.snowflakecomputing.com.'),
   token: t('Crie um Programmatic Access Token em Snowsight → Settings → Authentication.'),
   project: t('Se vazio, usa o projeto da chave.'),
@@ -91,7 +124,7 @@ watch(() => [workspaces.activeId, workspaces.version], (now, before) => {
 
 // Switching engine keeps what the user typed, but replaces values that were
 // just the previous engine's defaults.
-function setType(type) {
+function setType(type: string) {
   if (form.type === type) return
   const prev = engine(form.type)
   const next = engine(type)
@@ -108,7 +141,7 @@ function newConnection() {
   message.value = null
 }
 
-async function pick(c) {
+async function pick(c: SavedConn) {
   selectedId.value = c.id
   message.value = null
   Object.assign(form, blank(c.type), c.config, {
@@ -122,7 +155,7 @@ async function pick(c) {
   })
 }
 
-async function sshOf(saved) {
+async function sshOf(saved: SshConfig | undefined): Promise<SshForm> {
   if (!saved?.host) return blankSsh()
   const { secretEnc, ...rest } = saved
   return { ...blankSsh(), ...rest, port: String(saved.port || 22), on: true, secret: secretEnc ? await bridge.decrypt(secretEnc) : '' }
@@ -131,7 +164,7 @@ async function sshOf(saved) {
 const usesSsh = computed(() => current.value.caps.ssh && form.ssh.on)
 
 function config() {
-  const c = { type: form.type }
+  const c: FormConfig = { type: form.type }
   if (usesSsh.value) {
     const s = form.ssh
     c.ssh = { host: s.host.trim(), port: Number(s.port) || 22, user: s.user.trim(), auth: s.auth, secret: s.auth === 'agent' ? '' : s.secret }
@@ -165,7 +198,7 @@ function defaultName() {
 
 // --- Import from URL ------------------------------------------------------------
 const urlImport = reactive({ open: false, text: '' })
-const urlInput = ref(null)
+const urlInput = ref<HTMLInputElement | null>(null)
 
 async function openUrlImport() {
   urlImport.open = !urlImport.open
@@ -193,7 +226,7 @@ function importUrl(text = urlImport.text) {
 }
 
 // A whole connection URL pasted into the Host field is imported instead.
-function onHostPaste(e) {
+function onHostPaste(e: ClipboardEvent) {
   const text = e.clipboardData?.getData('text') || ''
   if (/^\s*(jdbc:)?[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
     e.preventDefault()
@@ -202,9 +235,9 @@ function onHostPaste(e) {
 }
 
 const TLS_FILES = computed(() => [
-  { key: 'sslCa', label: t('Certificado da CA (PEM)'), placeholder: 'ca.pem' },
-  { key: 'sslCert', label: t('Certificado do cliente (PEM)'), placeholder: 'client-cert.pem' },
-  { key: 'sslKey', label: t('Chave do cliente (PEM)'), placeholder: 'client-key.pem' },
+  { key: 'sslCa' as const, label: t('Certificado da CA (PEM)'), placeholder: 'ca.pem' },
+  { key: 'sslCert' as const, label: t('Certificado do cliente (PEM)'), placeholder: 'client-cert.pem' },
+  { key: 'sslKey' as const, label: t('Chave do cliente (PEM)'), placeholder: 'client-key.pem' },
 ])
 
 async function browseSshKey() {
@@ -212,12 +245,12 @@ async function browseSshKey() {
   if (file) form.ssh.keyFile = file
 }
 
-async function browsePem(key) {
+async function browsePem(key: 'sslCa' | 'sslCert' | 'sslKey') {
   const file = await bridge.openFile({ filters: [{ name: 'PEM', extensions: ['pem', 'crt', 'cer', 'key'] }, { name: t('Todos os arquivos'), extensions: ['*'] }] })
   if (file) form[key] = file
 }
 
-async function browseExtra(f) {
+async function browseExtra(f: FormInput) {
   const file = await bridge.openFile({ filters: [{ name: FIELD_LABELS.value[f.key] || f.key, extensions: f.exts || ['*'] }, { name: t('Todos os arquivos'), extensions: ['*'] }] })
   if (file) form.extra[f.key] = file
 }
@@ -231,7 +264,7 @@ async function browse() {
   if (file) form.file = file
 }
 
-async function run(kind, fn) {
+async function run(kind: string, fn: () => Promise<void>) {
   busy.value = kind
   message.value = null
   try {
@@ -282,7 +315,7 @@ const openDemo = () => run('demo', async () => {
   await openConnection({ name: t('Demo · loja'), type: 'sqlite' }, { type: 'sqlite', file })
 })
 
-async function remove(c) {
+async function remove(c: SavedConn) {
   if (!confirm(t('Remover a conexão "{name}"?', { name: c.name }))) return
   await call('app/deleteConnection', { id: c.id })
   touched()
@@ -291,7 +324,7 @@ async function remove(c) {
   await load()
 }
 
-function hostOf(url) {
+function hostOf(url: string) {
   try {
     return new URL(url).hostname
   } catch {
@@ -299,7 +332,7 @@ function hostOf(url) {
   }
 }
 
-function subtitle(c) {
+function subtitle(c: SavedConn) {
   const fields = engine(c.type).fields
   if (fields === 'file') return c.config.file
   if (fields === 'url') return c.config.url
@@ -308,13 +341,13 @@ function subtitle(c) {
   return `${c.config.user ? c.config.user + '@' : ''}${c.config.host}:${c.config.port}${c.config.database ? '/' + c.config.database : ''}${via}`
 }
 
-const typeLabel = (type) => engineOf(type)?.label || type
-const iconOf = (type) => (engine(type).fields === 'file' ? 'file' : 'server')
+const typeLabel = (type: string) => engineOf(type)?.label || type
+const iconOf = (type: string) => (engine(type).fields === 'file' ? 'file' : 'server')
 
 // Opened over the connections already open: back to them with the button or Esc.
 const over = computed(() => store.sessions.length > 0)
 const back = () => (store.picker = null)
-const onEsc = (e) => {
+const onEsc = (e: KeyboardEvent) => {
   if (e.key === 'Escape' && over.value && !e.defaultPrevented && !document.querySelector('.modal')) back()
 }
 onMounted(() => {
@@ -396,7 +429,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
         <div class="grid">
           <div class="field span-2">
             <label for="f-type">{{ t('Tipo de banco') }}</label>
-            <select id="f-type" class="input" :value="form.type" @change="setType($event.target.value)">
+            <select id="f-type" class="input" :value="form.type" @change="setType(($event.target as HTMLSelectElement).value)">
               <optgroup v-for="g in GROUPS" :key="g.label" :label="g.label">
                 <option v-for="e in g.engines" :key="e.id" :value="e.id">{{ e.label }}{{ e.status === 'beta' ? ' (beta)' : '' }}</option>
               </optgroup>

@@ -1,22 +1,23 @@
-<script setup>
+<script setup lang="ts">
 // Workspace switcher at the top of the connection screen: pick, create,
 // rename, export / import, GitHub sync, delete.
 import { ref, computed, nextTick } from 'vue'
 import Icon from './Icon.vue'
 import ContextMenu from './ContextMenu.vue'
+import type { Menu, MenuItem } from './ContextMenu.vue'
 import Modal from './Modal.vue'
 import SyncStatus from './SyncStatus.vue'
 import { t } from '../lib/i18n'
 import { workspaces, activeWorkspace, setActive, saveWorkspace, deleteWorkspace, exportWorkspace, importWorkspace, syncNow, remoteOnly, openRemote } from '../lib/workspaces'
 
-const menu = ref(null)
-const naming = ref(null) // { id?, name }
-const nameInput = ref(null)
+const menu = ref<Menu | null>(null)
+const naming = ref<{ id?: number; name: string } | null>(null) // { id?, name }
+const nameInput = ref<HTMLInputElement | null>(null)
 const w = computed(() => activeWorkspace())
 const syncing = computed(() => !!workspaces.syncing[w.value?.id])
 
-function open(e) {
-  const r = e.currentTarget.getBoundingClientRect()
+function open(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
   const cur = w.value
   menu.value = {
     x: r.left,
@@ -45,12 +46,12 @@ function open(e) {
       { label: t('Exportar como JSON…'), icon: 'export', run: () => exportWorkspace(cur.id, 'json') },
       { label: t('Importar arquivo…'), icon: 'upload', run: importWorkspace },
       { label: t('Importar de outra ferramenta…'), icon: 'download', hint: 'DBeaver, DataGrip…', run: () => (workspaces.dialog = 'tools') },
-      ...(workspaces.list.length > 1 ? [{ sep: true }, { label: t('Excluir workspace…'), icon: 'trash', danger: true, run: () => deleteWorkspace(cur.id) }] : []),
+      ...(workspaces.list.length > 1 ? [{ sep: true }, { label: t('Excluir workspace…'), icon: 'trash', danger: true, run: () => deleteWorkspace(cur.id) }] satisfies MenuItem[] : []),
     ],
   }
 }
 
-async function askName(v) {
+async function askName(v: { id?: number; name: string }) {
   naming.value = v
   await nextTick()
   nameInput.value?.focus()
@@ -58,7 +59,7 @@ async function askName(v) {
 }
 
 async function submitName() {
-  const n = naming.value
+  const n = naming.value!
   if (!n.name.trim()) return
   naming.value = null
   await saveWorkspace(n.id, n.name.trim())

@@ -1,14 +1,30 @@
-<script setup>
+<script setup lang="ts">
+import type { PropType } from 'vue'
 import { newQueryTab, toast, useSession } from '../lib/store'
 import Icon from './Icon.vue'
 import { t } from '../lib/i18n'
 
 const sess = useSession()
 
-const props = defineProps({ table: String, columns: Array, indexes: Array, ddl: String })
+interface StructureColumn {
+  name: string
+  type?: string
+  nullable?: boolean
+  default?: unknown
+  primary?: boolean
+  references?: string | null
+}
+interface StructureIndex {
+  name: string
+  columns: string[]
+  unique?: boolean
+  primary?: boolean
+}
+
+const props = defineProps({ table: String, columns: Array as PropType<StructureColumn[]>, indexes: Array as PropType<StructureIndex[]>, ddl: String })
 
 async function copyDdl() {
-  await navigator.clipboard.writeText(props.ddl)
+  await navigator.clipboard.writeText(props.ddl!)
   toast(t('DDL copiado'), 'success')
 }
 </script>
@@ -16,7 +32,7 @@ async function copyDdl() {
 <template>
   <div class="sv">
     <section>
-      <h3>{{ t('Colunas') }} <span>{{ columns.length }}</span></h3>
+      <h3>{{ t('Colunas') }} <span>{{ columns!.length }}</span></h3>
       <table>
         <thead>
           <tr><th class="w-ico" /><th>{{ t('Nome') }}</th><th>{{ t('Tipo') }}</th><th>{{ t('Nulo') }}</th><th>{{ t('Padrão') }}</th><th>{{ t('Referência') }}</th></tr>
@@ -35,8 +51,8 @@ async function copyDdl() {
     </section>
 
     <section>
-      <h3>{{ t('Índices') }} <span>{{ indexes.length }}</span></h3>
-      <p v-if="!indexes.length" class="muted">{{ t('Nenhum índice.') }}</p>
+      <h3>{{ t('Índices') }} <span>{{ indexes!.length }}</span></h3>
+      <p v-if="!indexes!.length" class="muted">{{ t('Nenhum índice.') }}</p>
       <table v-else>
         <thead><tr><th>{{ t('Nome') }}</th><th>{{ t('Colunas') }}</th><th>{{ t('Tipo') }}</th></tr></thead>
         <tbody>

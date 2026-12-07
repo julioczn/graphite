@@ -9,21 +9,59 @@
 // - No interactive transactions across requests: read-only grid, no manual mode.
 // - AI: no read-only mode to rely on, so every AI query needs approval.
 // Beta: written against Snowflake's documentation, not yet run against a real account.
-const { normaliseRows, erFrom, commandOf } = require('../lib/sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import { normaliseRows, erFrom, commandOf } from '../lib/sql.cts'
+import type { ErColumnRow, ErForeignKey } from '../lib/sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { ColumnInfo, Driver, DriverConfig, ErModel, ExecOptions, ExecResult, IndexInfo, RowsResult, SchemaInfo, SchemaMap, StreamOptions, TableInfo } from './types.cts'
 
-const pad = (n, w = 2) => String(n).padStart(w, '0')
-const ymd = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
-const hms = (d) => `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+/** A cell after convert(). */
+type Value = string | number | boolean | null
+/** A catalog row as an object (column name → value). */
+type DbRow = Record<string, any>
+
+// SQL API v2 payloads (only the fields used here).
+/** resultSetMetaData.rowType[]: one result column. */
+interface SnowflakeColumn {
+  name: string
+  type: string
+  scale?: number
+  [key: string]: unknown
+}
+
+interface SnowflakeStats {
+  numRowsInserted?: number
+  numRowsUpdated?: number
+  numRowsDeleted?: number
+}
+
+/** A statement response (or an error body). */
+interface SnowflakeBody {
+  message?: string
+  code?: string
+  sqlState?: string
+  statementHandle?: string
+  statementStatusUrl?: string
+  resultSetMetaData?: { rowType?: SnowflakeColumn[], partitionInfo?: unknown[] }
+  /** Rows of text values. */
+  data?: (string | null)[][]
+  stats?: SnowflakeStats
+}
+
+/** Called with every result partition; returning false stops fetching more. */
+type OnPage = (cols: SnowflakeColumn[], rows: Value[][]) => boolean | void | Promise<boolean | void>
+
+const pad = (n: number, w = 2) => String(n).padStart(w, '0')
+const ymd = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+const hms = (d: Date) => `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
 
 // "1700000000.123456789" → Date (ms precision) + the fraction digits.
-function fromSeconds(text) {
+function fromSeconds(text: string): { d: Date, frac: string } {
   const [sec, frac = ''] = String(text).split('.')
   const d = new Date(Number(sec) * 1000)
   return { d, frac: frac.replace(/0+$/, '') }
 }
 
-function convert(v, col) {
+function convert(v: string | null | undefined, col: SnowflakeColumn): Value {
   if (v === null || v === undefined) return null
   const type = String(col.type).toLowerCase()
   if (type === 'fixed') return col.scale === 0 && /^-?\d{1,15}$/.test(v) ? Number(v) : v
@@ -50,34 +88,41 @@ function convert(v, col) {
   return v
 }
 
-const literal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "''")}'`)
+const literal = (v: unknown): string => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "''")}'`)
 
-class SnowflakeDriver {
-  constructor(config) {
+class SnowflakeDriver implements Driver {
+  declare static literal: typeof literal
+  declare config: DriverConfig
+  declare dialect: string
+  declare timeoutMs: number | undefined
+  declare database_: string | undefined
+  declare schema_: string | undefined
+
+  constructor(config: DriverConfig) {
     this.config = config
     this.dialect = 'snowflake'
     this.timeoutMs = 0
   }
 
-  quote(id) {
+  quote(id: string): string {
     return `"${String(id).replace(/"/g, '""')}"`
   }
 
-  placeholder() {
+  placeholder(): string {
     return '?'
   }
 
-  qualified(table, schema) {
+  qualified(table: string, schema?: string | null): string {
     return schema ? `${this.quote(schema)}.${this.quote(table)}` : this.quote(table)
   }
 
-  get base() {
+  get base(): string {
     const a = String(this.config.account || '').trim()
     if (/^https?:\/\//.test(a)) return a.replace(/\/+$/, '')
     return `https://${a.replace(/\.snowflakecomputing\.com$/i, '')}.snowflakecomputing.com`
   }
 
-  headers() {
+  headers(): Record<string, string> {
     return {
       Authorization: `Bearer ${this.config.password}`,
       'X-Snowflake-Authorization-Token-Type': this.config.tokenType === 'OAUTH' ? 'OAUTH' : 'PROGRAMMATIC_ACCESS_TOKEN',
@@ -87,15 +132,15 @@ class SnowflakeDriver {
     }
   }
 
-  async call(url, init = {}) {
+  async call(url: string, init: RequestInit = {}): Promise<{ status: number, body: SnowflakeBody }> {
     const res = await fetch(url, { ...init, headers: this.headers(), signal: this.timeoutMs ? AbortSignal.timeout(this.timeoutMs) : undefined })
-    const body = await res.json().catch(() => ({}))
+    const body = (await res.json().catch(() => ({}))) as SnowflakeBody
     if (res.status >= 400) throw Object.assign(new Error(body.message || `Snowflake ${res.status}`), { code: body.code, sqlState: body.sqlState })
     return { status: res.status, body }
   }
 
   // Runs one statement; follows async execution (202) and result partitions.
-  async run(sql, params = [], { onPage } = {}) {
+  async run(sql: string, params: unknown[] = [], { onPage }: { onPage?: OnPage } = {}): Promise<{ cols: SnowflakeColumn[], stats: SnowflakeStats | undefined }> {
     const c = this.config
     const bindings = Object.fromEntries(params.map((v, i) => [String(i + 1), v === null || v === undefined
       ? { type: 'TEXT', value: null }
@@ -121,7 +166,7 @@ class SnowflakeDriver {
     const pages = [body.data || []]
     const more = (meta.partitionInfo || []).length
     let stop = false
-    const emit = async (rows) => {
+    const emit = async (rows: (string | null)[][]) => {
       if (onPage && (await onPage(cols, rows.map((r) => r.map((v, i) => convert(v, cols[i]))))) === false) stop = true
     }
     await emit(pages[0])
@@ -132,7 +177,7 @@ class SnowflakeDriver {
     return { cols, stats: body.stats }
   }
 
-  async connect() {
+  async connect(): Promise<void> {
     const c = this.config
     if (!c.account) throw new Error(t('Informe o identificador da conta Snowflake'))
     if (!c.password) throw new Error(t('Informe o token de acesso (PAT) do Snowflake'))
@@ -142,17 +187,17 @@ class SnowflakeDriver {
     await this.run('select 1')
   }
 
-  async disconnect() {}
+  async disconnect(): Promise<void> {}
 
-  async execute(text, params = [], opts = {}) {
-    const rows = []
+  async execute(text: string, params: unknown[] = [], opts: ExecOptions = {}): Promise<ExecResult> {
+    const rows: Value[][] = []
     const sql = text.trim().replace(/[\s;]+$/, '')
     const r = await this.run(sql, params, { onPage: (cols, data) => { rows.push(...data) } })
     const fields = r.cols.map((c) => c.name)
     const cmd = commandOf(sql)
     const dml = ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(cmd)
     if (dml || !fields.length) {
-      const s = r.stats || {}
+      const s: SnowflakeStats = r.stats || {}
       const n = (s.numRowsInserted || 0) + (s.numRowsUpdated || 0) + (s.numRowsDeleted || 0)
       return { affected: n || (dml ? Number(rows[0]?.[0] ?? 0) : 0) }
     }
@@ -161,15 +206,15 @@ class SnowflakeDriver {
     return opts.origins ? { fields, rows: out, origins: fields.map(() => null), binary: [] } : { fields, rows: out }
   }
 
-  async query(sql, params = []) {
+  async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
     const r = await this.execute(sql, params, { raw: true })
-    return (r.rows || []).map((row) => Object.fromEntries(r.fields.map((f, i) => [f, row[i]])))
+    return (r.rows || []).map((row: unknown[]) => Object.fromEntries(r.fields.map((f: string, i: number) => [f, row[i]])))
   }
 
-  async *stream(sql, { batch = 1000, raw } = {}) {
+  async *stream(sql: string, { batch = 1000, raw }: StreamOptions = {}): AsyncGenerator<RowsResult> {
     // Partitions are already bounded by the server; regroup them into batches.
-    const all = []
-    let fields = []
+    const all: Value[][] = []
+    let fields: string[] = []
     await this.run(sql.trim().replace(/[\s;]+$/, ''), [], { onPage: (cols, data) => { fields = cols.map((c) => c.name); all.push(...data) } })
     for (let i = 0; i < all.length || i === 0; i += batch) {
       const rows = all.slice(i, i + batch)
@@ -178,9 +223,9 @@ class SnowflakeDriver {
     }
   }
 
-  async firstRows(sql, limit) {
-    const rows = []
-    let fields = []
+  async firstRows(sql: string, limit: number): Promise<RowsResult> {
+    const rows: Value[][] = []
+    let fields: string[] = []
     await this.run(sql.trim().replace(/[\s;]+$/, ''), [], {
       onPage: (cols, data) => {
         fields = cols.map((c) => c.name)
@@ -191,12 +236,12 @@ class SnowflakeDriver {
     return { fields, rows: normaliseRows(rows.slice(0, limit + 1), fields) }
   }
 
-  async transaction(fn) {
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
     return fn()
   }
 
   // Approved AI reads (aiReadOnly is false) still get a time limit.
-  async readOnly(fn, timeoutMs) {
+  async readOnly<T>(fn: () => Promise<T>, timeoutMs?: number): Promise<T> {
     this.timeoutMs = timeoutMs
     try {
       return await fn()
@@ -205,29 +250,29 @@ class SnowflakeDriver {
     }
   }
 
-  async version() {
+  async version(): Promise<string> {
     return 'Snowflake ' + (await this.query('select current_version() as v'))[0].V
   }
 
-  async database() {
+  async database(): Promise<string> {
     return this.database_ || (await this.query('select current_database() as d'))[0].D
   }
 
-  async listSchemas() {
+  async listSchemas(): Promise<SchemaInfo[]> {
     const db = await this.database()
     const rows = await this.query(`select schema_name as n from ${this.quote(db)}.information_schema.schemata order by 1`)
     return rows.map((r) => ({ name: r.N, system: r.N === 'INFORMATION_SCHEMA' }))
   }
 
-  async currentSchema() {
+  async currentSchema(): Promise<string> {
     return this.schema_ || (await this.query('select current_schema() as s'))[0].S
   }
 
-  async useSchema(name) {
+  async useSchema(name: string): Promise<void> {
     this.schema_ = name
   }
 
-  async listTables(schema) {
+  async listTables(schema?: string | null): Promise<TableInfo[]> {
     const db = await this.database()
     const s = schema ?? (await this.currentSchema())
     const rows = await this.query(
@@ -237,7 +282,7 @@ class SnowflakeDriver {
     return rows.map((r) => ({ name: r.N, schema: s, type: /VIEW/.test(r.K) ? 'view' : 'table' }))
   }
 
-  async listColumns(table, schema) {
+  async listColumns(table: string, schema?: string | null): Promise<ColumnInfo[]> {
     const db = await this.database()
     const s = schema ?? (await this.currentSchema())
     const cols = await this.query(
@@ -262,31 +307,31 @@ class SnowflakeDriver {
     const db = await this.database()
     const s = await this.currentSchema()
     const rows = await this.query(`select table_name as t, column_name as c from ${this.quote(db)}.information_schema.columns where table_schema = ? order by table_name, ordinal_position`, [s])
-    const map = {}
+    const map: SchemaMap = {}
     for (const r of rows) (map[r.T] ||= []).push(r.C)
     return map
   }
 
-  async listIndexes() {
+  async listIndexes(): Promise<IndexInfo[]> {
     return []
   }
 
-  async createScript(table, schema) {
+  async createScript(table: string, schema?: string | null): Promise<string> {
     const db = await this.database()
     const s = schema ?? (await this.currentSchema())
     const r = await this.query(`select get_ddl('table', ?) as ddl`, [`${this.quote(db)}.${this.qualified(table, s)}`])
     return String(r[0].DDL).trim()
   }
 
-  async erModel(schema) {
+  async erModel(schema?: string | null): Promise<ErModel> {
     const s = schema ?? (await this.currentSchema())
-    const cols = []
-    const fks = []
+    const cols: ErColumnRow[] = []
+    const fks: ErForeignKey[] = []
     for (const tb of await this.listTables(s)) {
       const list = await this.listColumns(tb.name, s)
       for (const c of list) cols.push({ table: tb.name, kind: tb.type, ...c })
       for (const c of list.filter((x) => x.references)) {
-        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references)
+        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references!)!
         fks.push({ name: `fk_${tb.name}_${c.name}`, table: tb.name, columns: [c.name], refSchema: c.refSchema, refTable, refColumns: [refCol] })
       }
     }
@@ -296,3 +341,4 @@ class SnowflakeDriver {
 
 SnowflakeDriver.literal = literal
 module.exports = SnowflakeDriver
+export type { SnowflakeDriver }

@@ -1,31 +1,80 @@
-<script setup>
+<script setup lang="ts">
 // Table designer: create a table or change one (columns, primary key,
 // indexes, foreign keys) in a form; the CREATE / ALTER script is generated
 // for the connection's engine (shared/ddl.mjs), shown, and run on Apply.
 import { ref, reactive, computed, watch } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { toast, refreshEntities, newQueryTab, useSession, tableKey, store } from '../lib/store'
+import type { DesignTab, TxState } from '../lib/store'
 import { t } from '../lib/i18n'
 import { TYPE_SUGGESTIONS, createTable, alterTable, useTranslator } from '../../shared/ddl.mts'
+import type { DdlTable } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 
+// The form's rows: `id` keys the list, `orig` is the name in the database.
+interface DesignColumn {
+  id: number
+  name: string
+  type: string
+  nullable: boolean
+  primary: boolean
+  auto: boolean
+  default: string
+  orig?: string
+}
+interface DesignIndex {
+  id: number
+  name: string
+  columns: string[]
+  unique: boolean
+  orig?: string
+}
+interface DesignForeignKey {
+  id: number
+  name: string
+  columns: string[]
+  refTable: string
+  refSchema: string | null
+  refColumns: string[]
+  onDelete: string
+  orig?: string
+}
+interface DesignModel {
+  name: string
+  schema: string | null
+  columns: DesignColumn[]
+  indexes: DesignIndex[]
+  foreignKeys: DesignForeignKey[]
+  pkName: string | null
+}
+// The table as read from the database.
+interface BeforeTable extends DdlTable {
+  name: string
+  schema: string | null
+  pkName: string | null
+  columns: Omit<DesignColumn, 'id' | 'orig'>[]
+  indexes: Omit<DesignIndex, 'id' | 'orig'>[]
+  foreignKeys: Omit<DesignForeignKey, 'id' | 'orig'>[]
+}
+
 useTranslator(t)
-const props = defineProps({ tab: Object, active: Boolean })
-const tab = props.tab
+const props = defineProps({ tab: Object as PropType<DesignTab>, active: Boolean })
+const tab = props.tab!
 const sess = useSession()
 const dialect = sess.connection.dialect
 
 const loaded = ref(false)
 const loading = ref(false)
 const applying = ref(false)
-const error = ref(null)
-let before = null // the table as it is in the database (null: new table)
-const model = reactive({ name: '', schema: tab.schema ?? null, columns: [], indexes: [], foreignKeys: [], pkName: null })
+const error = ref<string | null>(null)
+let before: BeforeTable | null = null // the table as it is in the database (null: new table)
+const model = reactive<DesignModel>({ name: '', schema: tab.schema ?? null, columns: [], indexes: [], foreignKeys: [], pkName: null })
 let seq = 0
 const uid = () => ++seq
 
-const ID_TYPE = { postgres: 'integer', mysql: 'int', sqlite: 'INTEGER', mssql: 'int', oracle: 'NUMBER(10)', duckdb: 'INTEGER', firebird: 'INTEGER', clickhouse: 'UInt64' }
-const TEXT_TYPE = { postgres: 'text', mysql: 'varchar(255)', sqlite: 'TEXT', mssql: 'nvarchar(255)', oracle: 'VARCHAR2(255 CHAR)', duckdb: 'VARCHAR', firebird: 'VARCHAR(255)', clickhouse: 'String' }
+const ID_TYPE: Record<string, string> = { postgres: 'integer', mysql: 'int', sqlite: 'INTEGER', mssql: 'int', oracle: 'NUMBER(10)', duckdb: 'INTEGER', firebird: 'INTEGER', clickhouse: 'UInt64' }
+const TEXT_TYPE: Record<string, string> = { postgres: 'text', mysql: 'varchar(255)', sqlite: 'TEXT', mssql: 'nvarchar(255)', oracle: 'VARCHAR2(255 CHAR)', duckdb: 'VARCHAR', firebird: 'VARCHAR(255)', clickhouse: 'String' }
 const types = TYPE_SUGGESTIONS[dialect] || []
 // Engines where AUTO_INCREMENT / IDENTITY can be declared on a column.
 const hasAuto = !['duckdb', 'clickhouse'].includes(dialect)
@@ -50,9 +99,9 @@ async function load() {
       const m = await call('design/model', { sId: sess.key, table: tab.table, schema: tab.schema })
       before = {
         name: tab.table, schema: tab.schema ?? null, pkName: m.pkName,
-        columns: m.columns.map((c) => ({ name: c.name, type: c.type, nullable: !!c.nullable, default: c.default ?? '', primary: !!c.primary, auto: !!c.auto })),
-        indexes: m.indexes.map((i) => ({ name: i.name, columns: i.columns, unique: !!i.unique })),
-        foreignKeys: m.foreignKeys.map((f) => ({ ...f })),
+        columns: m.columns.map((c: BeforeTable['columns'][number]) => ({ name: c.name, type: c.type, nullable: !!c.nullable, default: c.default ?? '', primary: !!c.primary, auto: !!c.auto })),
+        indexes: m.indexes.map((i: BeforeTable['indexes'][number]) => ({ name: i.name, columns: i.columns, unique: !!i.unique })),
+        foreignKeys: m.foreignKeys.map((f: BeforeTable['foreignKeys'][number]) => ({ ...f })),
       }
       Object.assign(model, {
         name: tab.table, pkName: m.pkName,
@@ -74,21 +123,21 @@ watch(() => props.active, (a) => a && !loaded.value && load(), { immediate: true
 function addColumn() {
   model.columns.push({ id: uid(), name: `column_${model.columns.length + 1}`, type: TEXT_TYPE[dialect] || 'text', nullable: true, primary: false, auto: false, default: '' })
 }
-function removeColumn(i) {
+function removeColumn(i: number) {
   const c = model.columns[i]
   model.columns.splice(i, 1)
   // Indexes and foreign keys on a dropped column go with it.
   model.indexes = model.indexes.filter((x) => !x.columns.includes(c.name))
   model.foreignKeys = model.foreignKeys.filter((x) => !x.columns.includes(c.name))
 }
-function move(i, dir) {
+function move(i: number, dir: number) {
   const j = i + dir
   if (j < 0 || j >= model.columns.length) return
   const [c] = model.columns.splice(i, 1)
   model.columns.splice(j, 0, c)
 }
 // Renaming a column renames it in the index / FK lists too.
-function renameColumn(c, name) {
+function renameColumn(c: DesignColumn, name: string) {
   const old = c.name
   c.name = name
   for (const x of [...model.indexes, ...model.foreignKeys]) x.columns = x.columns.map((n) => (n === old ? name : n))
@@ -98,7 +147,7 @@ function addIndex() {
   const col = model.columns.find((c) => !c.primary)?.name || model.columns[0]?.name
   model.indexes.push({ id: uid(), name: `${model.name || 'table'}_${col}_idx`, columns: col ? [col] : [], unique: false })
 }
-function toggleIn(list, name) {
+function toggleIn(list: string[], name: string) {
   const i = list.indexOf(name)
   if (i >= 0) list.splice(i, 1)
   else list.push(name)
@@ -107,12 +156,12 @@ function toggleIn(list, name) {
 async function addForeignKey() {
   const col = model.columns.find((c) => !c.primary)?.name || model.columns[0]?.name
   const ref = tableNames.value[0]
-  const fk = reactive({ id: uid(), name: `${model.name || 'table'}_${col}_fkey`, columns: col ? [col] : [], refTable: ref?.name || '', refSchema: ref?.schema ?? null, refColumns: [], onDelete: 'NO ACTION' })
+  const fk = reactive<DesignForeignKey>({ id: uid(), name: `${model.name || 'table'}_${col}_fkey`, columns: col ? [col] : [], refTable: ref?.name || '', refSchema: ref?.schema ?? null, refColumns: [], onDelete: 'NO ACTION' })
   model.foreignKeys.push(fk)
   if (ref) await pickRef(fk, ref.key)
 }
-const refColumns = reactive({}) // table key -> [column names]
-async function pickRef(fk, key) {
+const refColumns = reactive<Record<string, { name: string; primary?: boolean }[]>>({}) // table key -> [column names]
+async function pickRef(fk: DesignForeignKey, key: string) {
   const ref = tableNames.value.find((x) => x.key === key)
   if (!ref) return
   fk.refTable = ref.name
@@ -124,10 +173,10 @@ async function pickRef(fk, key) {
   const pk = refColumns[key].filter((c) => c.primary).map((c) => c.name)
   fk.refColumns = pk.length ? pk : refColumns[key].slice(0, 1).map((c) => c.name)
 }
-const refKey = (fk) => tableNames.value.find((x) => x.name === fk.refTable && (fk.refSchema == null || x.schema === fk.refSchema))?.key
+const refKey = (fk: DesignForeignKey) => tableNames.value.find((x) => x.name === fk.refTable && (fk.refSchema == null || x.schema === fk.refSchema))?.key
 
 // --- script ------------------------------------------------------------------------
-const clean = () => ({
+const clean = (): DdlTable => ({
   name: model.name.trim(),
   schema: model.schema,
   pkName: model.pkName,
@@ -137,7 +186,7 @@ const clean = () => ({
 })
 
 const problems = computed(() => {
-  const out = []
+  const out: string[] = []
   const m = model
   if (!m.name.trim()) out.push(t('Dê um nome à tabela'))
   if (!m.columns.length) out.push(t('A tabela precisa de pelo menos uma coluna'))
@@ -149,7 +198,7 @@ const problems = computed(() => {
   return out
 })
 
-const script = computed(() => {
+const script = computed<{ statements: string[]; warnings: string[]; recreate?: boolean }>(() => {
   if (!loaded.value || problems.value.length) return { statements: [], warnings: [] }
   try {
     if (!before) return { statements: createTable(dialect, clean()), warnings: [] }
@@ -172,7 +221,7 @@ async function apply() {
   if (before && !confirm(t('Aplicar {n} alteração na tabela {name}?|Aplicar {n} alterações na tabela {name}?', { n: statements.length, name: before.name }) + ddlWarn)) return
   applying.value = true
   try {
-    const { results, tx } = await call('query/run', { sId: sess.key, sql: statements.join('\n'), limit: 10 })
+    const { results, tx } = await call<{ results: { kind: string; message?: string }[]; tx: TxState }>('query/run', { sId: sess.key, sql: statements.join('\n'), limit: 10 })
     sess.tx = tx
     const err = results.find((r) => r.kind === 'error')
     if (err) {
@@ -216,7 +265,7 @@ function reset() {
       <span class="grow" />
       <button v-if="!isNew" class="btn ghost sm" :disabled="!changed || applying" @click="reset"><Icon name="undo" :size="12" /> {{ t('Descartar') }}</button>
       <button class="btn ghost sm" :disabled="!changed" @click="openInEditor"><Icon name="code" :size="12" /> {{ t('Abrir no editor') }}</button>
-      <button class="btn primary sm" :disabled="!changed || applying || problems.length" @click="apply">
+      <button class="btn primary sm" :disabled="!changed || applying || !!problems.length" @click="apply">
         <Icon name="check" :size="12" /> {{ applying ? t('Aplicando…') : isNew ? t('Criar tabela') : t('Aplicar') }}
       </button>
     </div>
@@ -249,10 +298,10 @@ function reset() {
                   <button class="mini" :disabled="i === 0" :title="t('Subir')" @click="move(i, -1)"><Icon name="arrowUp" :size="11" /></button>
                   <button class="mini" :disabled="i === model.columns.length - 1" :title="t('Descer')" @click="move(i, 1)"><Icon name="arrowDown" :size="11" /></button>
                 </td>
-                <td><input class="cell mono" :value="c.name" spellcheck="false" :title="c.orig && c.orig !== c.name ? t('era {name}', { name: c.orig }) : ''" @input="renameColumn(c, $event.target.value)" /></td>
+                <td><input class="cell mono" :value="c.name" spellcheck="false" :title="c.orig && c.orig !== c.name ? t('era {name}', { name: c.orig }) : ''" @input="renameColumn(c, ($event.target as HTMLInputElement).value)" /></td>
                 <td><input v-model="c.type" class="cell mono" spellcheck="false" :list="`types-${tab.id}`" /></td>
                 <td class="w-chk"><input v-model="c.primary" type="checkbox" /></td>
-                <td class="w-chk"><input type="checkbox" :checked="!c.nullable || c.primary" :disabled="c.primary" @change="c.nullable = !$event.target.checked" /></td>
+                <td class="w-chk"><input type="checkbox" :checked="!c.nullable || c.primary" :disabled="c.primary" @change="c.nullable = !($event.target as HTMLInputElement).checked" /></td>
                 <td v-if="hasAuto" class="w-chk"><input v-model="c.auto" type="checkbox" :disabled="!!c.orig" :title="c.orig ? t('Só ao criar a coluna') : ''" /></td>
                 <td><input v-model="c.default" class="cell mono" spellcheck="false" :placeholder="t('expressão SQL')" /></td>
                 <td class="w-x"><button class="mini danger" :title="t('Remover coluna')" @click="removeColumn(i)"><Icon name="trash" :size="12" /></button></td>
@@ -290,11 +339,11 @@ function reset() {
               <button v-for="c in model.columns" :key="c.id" class="chip" :class="{ on: fk.columns.includes(c.name) }" @click="toggleIn(fk.columns, c.name)">{{ c.name }}</button>
             </div>
             <span class="arrow">→</span>
-            <select class="input sm-sel" :value="refKey(fk)" @change="pickRef(fk, $event.target.value)">
+            <select class="input sm-sel" :value="refKey(fk)" @change="pickRef(fk, ($event.target as HTMLSelectElement).value)">
               <option v-for="x in tableNames" :key="x.key" :value="x.key">{{ x.key }}</option>
             </select>
             <input class="input mono sm-in" :value="fk.refColumns.join(', ')" spellcheck="false" :title="t('Colunas referenciadas, separadas por vírgula')"
-                   @change="fk.refColumns = $event.target.value.split(',').map((x) => x.trim()).filter(Boolean)" />
+                   @change="fk.refColumns = ($event.target as HTMLInputElement).value.split(',').map((x) => x.trim()).filter(Boolean)" />
             <select v-model="fk.onDelete" class="input sm-sel" :title="t('Ao excluir a linha referenciada')">
               <option v-for="o in ON_DELETE" :key="o" :value="o">ON DELETE {{ o }}</option>
             </select>

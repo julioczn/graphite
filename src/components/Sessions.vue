@@ -1,9 +1,10 @@
-<script setup>
+<script setup lang="ts">
 // The open connections: a bar with one tab per connection on top, and one or
 // two of them on screen (side by side). Every session keeps its Workspace
 // mounted while hidden, so switching back keeps editors and results.
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { store, showSession, focusPane, toggleSplit, closeConnection, newConnectionPicker } from '../lib/store'
+import type { Session } from '../lib/store'
 import { t } from '../lib/i18n'
 import { shortcut } from '../lib/keys'
 import { ai } from '../lib/ai'
@@ -13,24 +14,25 @@ import Workspace from './Workspace.vue'
 import AiPanel from './AiPanel.vue'
 import JobsPanel from './JobsPanel.vue'
 import ContextMenu from './ContextMenu.vue'
+import type { Menu } from './ContextMenu.vue'
 
 const split = computed(() => store.panes.length > 1)
-const paneOf = (s) => store.panes.indexOf(s.key)
-const label = (s) => s.connection.saved?.name || s.connection.database || t('Conexão')
-const detail = (s) => {
+const paneOf = (s: Session) => store.panes.indexOf(s.key)
+const label = (s: Session) => s.connection.saved?.name || s.connection.database || t('Conexão')
+const detail = (s: Session) => {
   const c = s.connection
   const where = [c.database, c.caps?.schemas === 'schema' && c.schema !== c.database ? c.schema : null].filter(Boolean).join(' · ')
   return [engineOf(c.engine)?.label, where].filter(Boolean).join(' — ')
 }
 // Same saved connection open twice: number the copies.
-const copyNo = (s) => {
+const copyNo = (s: Session) => {
   const id = s.connection.saved?.id
   if (!id) return 0
   const same = store.sessions.filter((x) => x.connection.saved?.id === id)
   return same.length > 1 ? same.indexOf(s) + 1 : 0
 }
 
-function paneStyle(s) {
+function paneStyle(s: Session) {
   const p = paneOf(s)
   if (p < 0) return { display: 'none' }
   if (!split.value) return { order: 0, flex: '1 1 0' }
@@ -38,11 +40,11 @@ function paneStyle(s) {
 }
 
 // Drag the divider between the two panes.
-const body = ref(null)
-function startSplit(e) {
-  const rect = body.value.getBoundingClientRect()
+const body = ref<HTMLElement | null>(null)
+function startSplit(e: MouseEvent) {
+  const rect = body.value!.getBoundingClientRect()
   const aiW = ai.panel ? aiWidth.value : 0
-  const move = (ev) => {
+  const move = (ev: MouseEvent) => {
     const pct = ((ev.clientX - rect.left) / (rect.width - aiW)) * 100
     store.split = Math.min(80, Math.max(20, pct))
   }
@@ -57,10 +59,10 @@ function startSplit(e) {
 }
 
 const aiWidth = ref(380)
-function startAiResize(e) {
+function startAiResize(e: MouseEvent) {
   const x0 = e.clientX
   const w0 = aiWidth.value
-  const move = (ev) => (aiWidth.value = Math.min(720, Math.max(300, w0 - (ev.clientX - x0))))
+  const move = (ev: MouseEvent) => (aiWidth.value = Math.min(720, Math.max(300, w0 - (ev.clientX - x0))))
   const up = () => {
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', up)
@@ -73,13 +75,13 @@ function startAiResize(e) {
 
 // A click on a connection tab shows it in the focused pane (or focuses it
 // when already on screen). Middle click closes it.
-function onTab(e, s) {
+function onTab(e: MouseEvent, s: Session) {
   if (e.button === 1) return void (e.preventDefault(), closeConnection(s))
   if (e.button === 0) showSession(s.key)
 }
 
-const menu = ref(null)
-function tabMenu(e, s) {
+const menu = ref<Menu | null>(null)
+function tabMenu(e: MouseEvent, s: Session) {
   const p = paneOf(s)
   const other = split.value ? 1 - store.focus : 1
   menu.value = {
@@ -96,7 +98,7 @@ function tabMenu(e, s) {
 }
 
 // Mod+\ toggles side by side; Mod+Alt+←/→ moves the focus between panes.
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   if (store.picker) return
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key === '\\') { e.preventDefault(); toggleSplit() }

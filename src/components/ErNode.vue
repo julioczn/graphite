@@ -1,11 +1,32 @@
-<script setup>
+<script setup lang="ts">
 // One table of the ER diagram. Kept as its own component so dragging one
 // table re-renders only that table, not every column of every table.
+import type { PropType } from 'vue'
 import { C, HEAD, ROW, trunc } from '../lib/erTheme'
 
+/** A column as the diagram draws it (ErTab marks the foreign keys). */
+interface ErNodeColumn {
+  name: string
+  type: string
+  primary?: boolean
+  nullable?: boolean
+  fk?: boolean
+}
+
+/** A laid-out table of the diagram (see ErTab's nodes). */
+interface ErNodeTable {
+  name: string
+  type?: string
+  columns: unknown[]
+  cols: ErNodeColumn[]
+  hidden: number
+  width: number
+  height: number
+}
+
 // detail = false (zoomed out): name + column count only, ~20x fewer SVG nodes to paint.
-defineProps({ n: Object, x: Number, y: Number, selected: Boolean, opacity: Number, detail: { type: Boolean, default: true } })
-defineEmits(['grab', 'open'])
+defineProps({ n: { type: Object as PropType<ErNodeTable>, required: true }, x: Number, y: Number, selected: Boolean, opacity: Number, detail: { type: Boolean, default: true } })
+defineEmits<{ grab: [e: PointerEvent]; open: [] }>()
 </script>
 
 <template>

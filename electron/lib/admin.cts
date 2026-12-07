@@ -5,15 +5,32 @@
 //
 // Every reader answers a grid ({ fields, rows }) so the window shows them all
 // the same way; `pid` names the column that identifies a session for kill().
-const { rowsOf } = require('./sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import { rowsOf } from './sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver, Row, RowsResult } from '../drivers/types.cts'
 
-const grid = (r) => ({ fields: r.fields || [], rows: r.rows || [] })
+export interface Grid {
+  fields: string[]
+  rows: Row[]
+}
+
+export interface Metric {
+  label: string
+  value: string
+  hint: string | undefined
+}
+
+export interface StatsSection extends Grid {
+  title: string
+  hint?: string
+}
+
+const grid = (r: Partial<RowsResult>): Grid => ({ fields: r.fields || [], rows: r.rows || [] })
 
 // What the engine offers, so the window shows only the tabs that work.
-function features(d) {
+function features(d: Driver) {
   const f = d.dialect
-  const ok = (...xs) => xs.includes(f)
+  const ok = (...xs: string[]) => xs.includes(f)
   return {
     sessions: ok('postgres', 'mysql', 'mssql', 'oracle', 'clickhouse'),
     locks: ok('postgres', 'mysql', 'mssql', 'oracle'),
@@ -25,7 +42,8 @@ function features(d) {
 }
 
 // --- sessions -----------------------------------------------------------------------
-async function sessions(d, { self } = {}) {
+// self: this app's own session id on the editor connection (utility.cjs selfPid).
+async function sessions(d: Driver, { self }: { self?: number | null } = {}): Promise<Grid & { pid: string, self: number | null | undefined }> {
   switch (d.dialect) {
     case 'postgres': {
       const r = await d.execute(
@@ -78,7 +96,7 @@ async function sessions(d, { self } = {}) {
 }
 
 // --- locks --------------------------------------------------------------------------
-async function locks(d) {
+async function locks(d: Driver): Promise<Grid> {
   switch (d.dialect) {
     case 'postgres':
       return grid(await d.execute(
@@ -138,7 +156,7 @@ async function locks(d) {
 
 // --- kill / cancel ------------------------------------------------------------------
 // mode: 'cancel' stops the running query; 'terminate' closes the session.
-async function kill(d, pid, mode = 'cancel') {
+async function kill(d: Driver, pid: string | number, mode: 'cancel' | 'terminate' = 'cancel'): Promise<boolean> {
   const id = String(pid)
   switch (d.dialect) {
     case 'postgres': {
@@ -168,7 +186,7 @@ async function kill(d, pid, mode = 'cancel') {
 }
 
 // --- users and grants ---------------------------------------------------------------
-async function users(d) {
+async function users(d: Driver): Promise<Grid & { key: string }> {
   switch (d.dialect) {
     case 'postgres':
       return { ...grid(await d.execute(
@@ -200,7 +218,7 @@ async function users(d) {
   throw new Error(t('Não disponível neste banco'))
 }
 
-async function grants(d, user) {
+async function grants(d: Driver, user: string): Promise<Grid> {
   switch (d.dialect) {
     case 'postgres':
       return grid(await d.execute(
@@ -213,7 +231,7 @@ async function grants(d, user) {
       // account = 'user'@'host' as listed by users(); quote() escapes it.
       if (!/^'(?:[^'\\]|\\.|'')*'@'(?:[^'\\]|\\.|'')*'$/.test(user)) throw new Error(t('Conta inválida'))
       const r = await d.execute(`show grants for ${user}`)
-      return { fields: [t('Permissão')], rows: r.rows.map((x) => [x[0]]) }
+      return { fields: [t('Permissão')], rows: r.rows.map((x: Row) => [x[0]]) }
     }
     case 'mssql':
       return grid(await d.execute(
@@ -240,19 +258,20 @@ async function grants(d, user) {
 }
 
 // --- server health ------------------------------------------------------------------
-const fmtBytes = (n) => {
+// n: a byte count as the server answers it (number, numeric text, bigint…).
+const fmtBytes = (n: any) => {
   n = Number(n) || 0
   const u = ['B', 'KB', 'MB', 'GB', 'TB']
   let i = 0
   while (n >= 1024 && i < u.length - 1) (n /= 1024), i++
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`
 }
-const pct = (a, b) => (Number(b) > 0 ? `${((Number(a) / Number(b)) * 100).toFixed(1)}%` : '—')
-const metric = (label, value, hint) => ({ label, value: value == null ? '—' : String(value), hint })
+const pct = (a: unknown, b: unknown) => (Number(b) > 0 ? `${((Number(a) / Number(b)) * 100).toFixed(1)}%` : '—')
+const metric = (label: string, value: unknown, hint?: string): Metric => ({ label, value: value == null ? '—' : String(value), hint })
 
-async function stats(d) {
-  const sections = [] // [{ title, fields, rows }]
-  const metrics = []
+async function stats(d: Driver): Promise<{ metrics: Metric[], sections: StatsSection[] }> {
+  const sections: StatsSection[] = [] // [{ title, fields, rows }]
+  const metrics: Metric[] = []
   switch (d.dialect) {
     case 'postgres': {
       const [m] = await rowsOf(d,
@@ -294,8 +313,8 @@ async function stats(d) {
     case 'mysql': {
       const status = Object.fromEntries((await d.execute(
         `show global status where Variable_name in ('Uptime', 'Threads_connected', 'Threads_running', 'Questions', 'Slow_queries',
-          'Innodb_buffer_pool_read_requests', 'Innodb_buffer_pool_reads', 'Aborted_connects', 'Innodb_row_lock_waits', 'Created_tmp_disk_tables')`)).rows.map((r) => [r[0], r[1]]))
-      const vars = Object.fromEntries((await d.execute(`show global variables where Variable_name in ('max_connections', 'innodb_buffer_pool_size', 'long_query_time')`)).rows.map((r) => [r[0], r[1]]))
+          'Innodb_buffer_pool_read_requests', 'Innodb_buffer_pool_reads', 'Aborted_connects', 'Innodb_row_lock_waits', 'Created_tmp_disk_tables')`)).rows.map((r: Row) => [r[0], r[1]]))
+      const vars = Object.fromEntries((await d.execute(`show global variables where Variable_name in ('max_connections', 'innodb_buffer_pool_size', 'long_query_time')`)).rows.map((r: Row) => [r[0], r[1]]))
       const [size] = await rowsOf(d, 'select sum(data_length + index_length) as size from information_schema.tables where table_schema = database()')
       const up = Number(status.Uptime || 0)
       metrics.push(
@@ -358,7 +377,7 @@ async function stats(d) {
       break
     }
     case 'sqlite': {
-      const one = async (p) => (await d.execute(`pragma ${p}`).catch(() => ({ rows: [[null]] }))).rows[0]?.[0]
+      const one = async (p: string) => (await d.execute(`pragma ${p}`).catch(() => ({ rows: [[null]] }))).rows[0]?.[0]
       const [pages, size, free, journal, enc] = [await one('page_count'), await one('page_size'), await one('freelist_count'), await one('journal_mode'), await one('encoding')]
       metrics.push(
         metric(t('Tamanho do banco'), fmtBytes(Number(pages) * Number(size))),
@@ -367,7 +386,7 @@ async function stats(d) {
         metric(t('Codificação'), enc),
       )
       const r = await d.execute(`select name as tbl, sum(pgsize) as bytes from dbstat group by name order by 2 desc limit 20`).catch(() => null)
-      if (r?.rows) sections.push({ title: t('Maiores tabelas'), fields: [t('Tabela'), t('Tamanho')], rows: r.rows.map((x) => [x[0], fmtBytes(x[1])]) })
+      if (r?.rows) sections.push({ title: t('Maiores tabelas'), fields: [t('Tabela'), t('Tamanho')], rows: r.rows.map((x: Row) => [x[0], fmtBytes(x[1])]) })
       break
     }
     case 'duckdb': {
@@ -400,4 +419,4 @@ async function stats(d) {
   return { metrics, sections: sections.filter((s) => s.fields?.length) }
 }
 
-module.exports = { features, sessions, locks, kill, users, grants, stats }
+export { features, sessions, locks, kill, users, grants, stats }

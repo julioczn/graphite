@@ -18,30 +18,87 @@
 // connections and background jobs using it, closed shortly after the last one.
 // Host keys are trusted on first use and remembered in
 // <userData>/ssh-known-hosts.json; a changed key is refused.
-const fs = require('node:fs')
-const net = require('node:net')
-const os = require('node:os')
-const path = require('node:path')
-const crypto = require('node:crypto')
-const { t } = require('../../shared/i18n.mjs')
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import type { Client, ClientChannel } from 'ssh2'
+import { t } from '../../shared/i18n.mts'
+import type { Driver, DriverConfig } from '../drivers/types.cts'
+
+/** config.ssh of a connection. */
+export interface SshConfig {
+  host?: string
+  port?: number | string
+  user?: string
+  auth?: 'password' | 'key' | 'agent' | string
+  keyFile?: string
+  secret?: string
+}
+
+/** The bits of an engine (shared/engines.mts) the tunnel looks at. */
+export interface TunnelEngine {
+  family?: string
+  port?: number | string
+  [key: string]: any
+}
+
+/** Where the database is, as seen from the SSH server, and how to point the driver at the local end. */
+export interface TunnelEndpoint {
+  host: string
+  port: number
+  proxy?: boolean
+  apply(localPort: number): DriverConfig
+}
+
+export interface HostKey {
+  fingerprint: string
+  isNew: boolean
+}
+
+export interface TunnelInfo {
+  via: string
+  target: string
+  hostKey: HostKey | null
+}
+
+export interface TunnelLease {
+  config: DriverConfig
+  info: TunnelInfo
+  forwardError(): string | null
+  release(): void
+}
+
+/** An error whose message is meant for the user as is. */
+export type UserError = Error & { user: true }
+
+interface AuthOptions {
+  agent?: string
+  privateKey?: Buffer
+  passphrase?: string
+  keyFile?: string
+  password?: string
+  tryKeyboard?: boolean
+}
 
 const IDLE_CLOSE_MS = 3000
 const DEFAULT_KEYS = ['id_ed25519', 'id_ecdsa', 'id_rsa']
 
-let knownFile = null
-const pool = new Map() // key → Tunnel
+let knownFile: string | null = null
+const pool = new Map<string, Tunnel>() // key → Tunnel
 
-function setStore(dir) {
+export function setStore(dir: string): void {
   knownFile = path.join(dir, 'ssh-known-hosts.json')
 }
 
-const wants = (c) => !!(c && c.ssh && typeof c.ssh === 'object' && String(c.ssh.host || '').trim())
+export const wants = (c: DriverConfig | null | undefined): boolean => !!(c && c.ssh && typeof c.ssh === 'object' && String(c.ssh.host || '').trim())
 
-const fail = (msg) => Object.assign(new Error(msg), { user: true })
-const home = (p) => (p && p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p)
+const fail = (msg: string): UserError => Object.assign(new Error(msg), { user: true as const })
+const home = (p: string): string => (p && p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p)
 
 // "host:port", "[v6]:port" or "host" → { host, port }
-function splitHostPort(s, defPort) {
+function splitHostPort(s: string, defPort: number): { host: string; port: number } {
   const m = /^\[([^\]]+)\](?::(\d+))?$/.exec(s) || /^([^:]+)(?::(\d+))?$/.exec(s)
   if (!m) return { host: s, port: defPort }
   return { host: m[1], port: Number(m[2]) || defPort }
@@ -49,7 +106,7 @@ function splitHostPort(s, defPort) {
 
 // Where the database is (from the SSH server) and how to point the driver at
 // the local end: { host, port, proxy, apply(localPort) → config }.
-function endpoint(c, engine) {
+export function endpoint(c: DriverConfig, engine: TunnelEngine | null | undefined): TunnelEndpoint {
   const family = engine?.family
   if (family === 'mongo') {
     const url = String(c.url || '').trim() || 'mongodb://localhost:27017'
@@ -60,17 +117,17 @@ function endpoint(c, engine) {
     const { host, port } = splitHostPort(m[3], 27017)
     let rest = m[4] || ''
     if (!/[?&]directConnection=/i.test(rest)) rest += rest.includes('?') ? '&directConnection=true' : (rest.startsWith('/') ? '' : '/') + '?directConnection=true'
-    return { host, port, apply: (lp) => ({ ...c, url: `${m[1]}${m[2] || ''}127.0.0.1:${lp}${rest}`, tunnelHost: host }) }
+    return { host, port, apply: (lp: number) => ({ ...c, url: `${m[1]}${m[2] || ''}127.0.0.1:${lp}${rest}`, tunnelHost: host }) }
   }
   // ClickHouse and Trino also take a full http(s):// URL as the host.
   if ((family === 'clickhouse' || family === 'trino') && /^https?:\/\//i.test(c.host || '')) {
-    const u = new URL(c.host)
+    const u = new URL(c.host!)
     const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80)
     return {
       host: u.hostname,
       port,
-      apply: (lp) => {
-        const v = new URL(c.host)
+      apply: (lp: number) => {
+        const v = new URL(c.host!)
         v.hostname = '127.0.0.1'
         v.port = String(lp)
         return { ...c, host: v.toString().replace(/\/+$/, ''), tunnelHost: u.hostname }
@@ -84,27 +141,27 @@ function endpoint(c, engine) {
   if (!port) throw fail(t('Informe a porta do banco para usar o túnel SSH.'))
   // Oracle checks the certificate against the host it dialed; through an HTTPS
   // proxy it dials (and checks) the real one.
-  if (family === 'oracle' && c.ssl) return { host, port, proxy: true, apply: (lp) => ({ ...c, host, port: String(port), httpsProxy: '127.0.0.1', httpsProxyPort: lp, tunnelHost: host }) }
-  return { host, port, apply: (lp) => ({ ...c, host: '127.0.0.1', port: String(lp), tunnelHost: host }) }
+  if (family === 'oracle' && c.ssl) return { host, port, proxy: true, apply: (lp: number) => ({ ...c, host, port: String(port), httpsProxy: '127.0.0.1', httpsProxyPort: lp, tunnelHost: host }) }
+  return { host, port, apply: (lp: number) => ({ ...c, host: '127.0.0.1', port: String(lp), tunnelHost: host }) }
 }
 
 // --- host keys (trust on first use) ---------------------------------------------
 
-function readKnown() {
+function readKnown(): Record<string, string> {
   try {
-    return JSON.parse(fs.readFileSync(knownFile, 'utf8'))
+    return JSON.parse(fs.readFileSync(knownFile!, 'utf8'))
   } catch {
     return {}
   }
 }
 
-function fingerprint(key) {
+function fingerprint(key: Buffer): string {
   return 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
 }
 
 // --- the SSH connection -------------------------------------------------------------
 
-function authOptions(ssh) {
+function authOptions(ssh: SshConfig): AuthOptions {
   const auth = ssh.auth || 'password'
   if (auth === 'agent') {
     const agent = process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : process.env.SSH_AUTH_SOCK
@@ -115,7 +172,7 @@ function authOptions(ssh) {
     const files = ssh.keyFile ? [home(String(ssh.keyFile).trim())] : DEFAULT_KEYS.map((k) => path.join(os.homedir(), '.ssh', k))
     const file = files.find((f) => fs.existsSync(f))
     if (!file) throw fail(ssh.keyFile ? t('Não achei a chave SSH {file}.', { file: ssh.keyFile }) : t('Não achei uma chave em ~/.ssh (id_ed25519, id_ecdsa ou id_rsa). Escolha o arquivo da chave.'))
-    let privateKey
+    let privateKey: Buffer
     try {
       privateKey = fs.readFileSync(file)
     } catch (e) {
@@ -126,7 +183,7 @@ function authOptions(ssh) {
   return { password: ssh.secret || '', tryKeyboard: true }
 }
 
-function sshError(e, ssh, where) {
+function sshError(e: (Error & { code?: string; level?: string }) | null | undefined, ssh: SshConfig, where: string): UserError {
   const msg = String(e?.message || e)
   const code = e?.code || e?.level
   if (/authentication methods failed/i.test(msg)) return fail(t('O servidor SSH {host} recusou o login de {user}. Confira o usuário e a senha ou a chave.', { host: where, user: ssh.user || '?' }))
@@ -140,7 +197,20 @@ function sshError(e, ssh, where) {
 }
 
 class Tunnel {
-  constructor(key, ssh, dst) {
+  declare key: string
+  declare ssh: SshConfig
+  declare dst: TunnelEndpoint
+  declare refs: number
+  declare closed: boolean
+  declare forwardError: string | null
+  declare hostKey: HostKey | null
+  declare ready: Promise<void>
+  declare client?: Client
+  declare server?: net.Server
+  declare localPort: number
+  declare idle?: NodeJS.Timeout
+
+  constructor(key: string, ssh: SshConfig, dst: TunnelEndpoint) {
     this.key = key
     this.ssh = ssh
     this.dst = dst // { host, port, proxy }
@@ -151,16 +221,16 @@ class Tunnel {
     this.ready = this.open()
   }
 
-  async open() {
-    const { Client } = require('ssh2')
+  async open(): Promise<void> {
+    const { Client } = require('ssh2') as typeof import('ssh2')
     const ssh = this.ssh
     const sshPort = Number(ssh.port) || 22
     const where = `${ssh.host}:${sshPort}`
     const auth = authOptions(ssh)
     const known = knownFile ? readKnown() : {}
-    let mismatch = null
+    let mismatch: UserError | null = null
     const client = (this.client = new Client())
-    await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       client
         .on('ready', resolve)
         .on('error', (e) => reject(mismatch || sshError(e, ssh, where)))
@@ -175,7 +245,7 @@ class Tunnel {
           readyTimeout: 20000,
           keepaliveInterval: 15000,
           keepaliveCountMax: 4,
-          hostVerifier: (key) => {
+          hostVerifier: (key: Buffer): boolean => {
             const fp = fingerprint(key)
             const before = known[where]
             if (before && before !== fp) {
@@ -200,8 +270,8 @@ class Tunnel {
     client.on('close', () => this.close())
     client.on('error', () => this.close())
 
-    const forward = (sock, done) => {
-      client.forwardOut('127.0.0.1', sock.remotePort || 0, this.dst.host, this.dst.port, (err, stream) => {
+    const forward = (sock: net.Socket, done?: () => void) => {
+      client.forwardOut('127.0.0.1', sock.remotePort || 0, this.dst.host, this.dst.port, (err: Error | undefined, stream: ClientChannel) => {
         if (err) {
           this.forwardError = err.message || String(err)
           sock.destroy()
@@ -216,9 +286,9 @@ class Tunnel {
     }
     // Plain forwarding, or (Oracle TLS) an HTTPS proxy that only goes to the database.
     const onSocket = this.dst.proxy
-      ? (sock) => {
+      ? (sock: net.Socket) => {
           let head = ''
-          const onData = (d) => {
+          const onData = (d: Buffer) => {
             head += d.toString('latin1')
             if (head.length > 8192) return sock.destroy()
             if (!head.includes('\r\n\r\n')) return
@@ -233,17 +303,18 @@ class Tunnel {
           sock.on('data', onData)
           sock.on('error', () => {})
         }
-      : (sock) => {
+      : (sock: net.Socket) => {
           sock.on('error', () => {})
           forward(sock)
         }
     const server = (this.server = net.createServer(onSocket))
-    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
-    this.localPort = server.address().port
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    // Listening on a TCP port: address() is an AddressInfo.
+    this.localPort = (server.address() as net.AddressInfo).port
     if (this.closed) throw fail(t('O túnel SSH caiu.'))
   }
 
-  close() {
+  close(): void {
     if (this.closed) return
     this.closed = true
     clearTimeout(this.idle)
@@ -261,14 +332,14 @@ class Tunnel {
  * Opens (or reuses) the tunnel for a connection config. Returns
  * { config, release, info, forwardError() }; `config` is what the driver uses.
  */
-async function acquire(config, engine) {
-  const ssh = config.ssh
+export async function acquire(config: DriverConfig, engine: TunnelEngine | null | undefined): Promise<TunnelLease> {
+  const ssh: SshConfig = config.ssh
   const dst = endpoint(config, engine)
   // The credentials are part of the key (hashed): a wrong password must not
   // ride on a tunnel someone opened with the right one.
   const cred = crypto.createHash('sha256').update(String(ssh.secret || '')).digest('hex')
   const key = JSON.stringify([String(ssh.host).trim(), Number(ssh.port) || 22, ssh.user || '', ssh.auth || 'password', ssh.keyFile || '', cred, dst.host, dst.port, !!dst.proxy])
-  let tun = pool.get(key)
+  let tun: Tunnel | undefined = pool.get(key)
   if (!tun || tun.closed) {
     tun = new Tunnel(key, ssh, dst)
     pool.set(key, tun)
@@ -301,10 +372,10 @@ async function acquire(config, engine) {
 
 // Wraps a driver so connect() opens the tunnel first and disconnect() lets it go.
 // `driver.sourceConfig` keeps the original config (with `ssh`) for new connections.
-function wrap(d, config, engine) {
+export function wrap(d: Driver, config: DriverConfig, engine: TunnelEngine | null | undefined): Driver {
   const connect = d.connect.bind(d)
   const disconnect = d.disconnect.bind(d)
-  let lease = null
+  let lease: TunnelLease | null = null
   d.sourceConfig = config
   d.connect = async () => {
     lease = await acquire(config, engine)
@@ -328,12 +399,10 @@ function wrap(d, config, engine) {
       lease = null
     }
   }
-  d.tunnelInfo = () => lease?.info || null
+  d.tunnelInfo = (): TunnelInfo | null => lease?.info || null
   return d
 }
 
-function closeAll() {
+export function closeAll(): void {
   for (const tun of [...pool.values()]) tun.close()
 }
-
-module.exports = { setStore, wants, wrap, acquire, endpoint, closeAll }

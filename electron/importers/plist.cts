@@ -1,14 +1,17 @@
 // Property lists (TablePlus, Sequel Ace / Sequel Pro). XML plists are parsed
 // here; binary ones ("bplist00") are converted with macOS's plutil, which is
 // where those apps run anyway.
-const fs = require("node:fs/promises");
-const { execFile } = require("node:child_process");
-const { parseXml, kids } = require("./xml.cjs");
+import fs from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { parseXml, kids } from "./xml.cts";
+import type { XmlElement } from "./xml.cts";
 
-function value(el) {
+export type PlistValue = string | number | boolean | Buffer | null | PlistValue[] | { [key: string]: PlistValue };
+
+function value(el: XmlElement): PlistValue {
   switch (el.name) {
     case "dict": {
-      const out = {};
+      const out: { [key: string]: PlistValue } = {};
       const c = kids(el);
       for (let i = 0; i + 1 < c.length; i += 2) if (c[i].name === "key") out[c[i].text] = value(c[i + 1]);
       return out;
@@ -34,20 +37,21 @@ function value(el) {
   }
 }
 
-function parsePlistXml(text) {
+// Another tool's file: callers read the result loosely.
+function parsePlistXml(text: string): any {
   const root = parseXml(text);
   const plist = kids(root, "plist")[0] || root;
   const first = kids(plist)[0];
   return first ? value(first) : null;
 }
 
-function plutilToXml(file) {
-  return new Promise((resolve, reject) =>
+function plutilToXml(file: string) {
+  return new Promise<string>((resolve, reject) =>
     execFile("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", file], { maxBuffer: 64 << 20 }, (err, out) => (err ? reject(err) : resolve(out))),
   );
 }
 
-async function readPlist(file) {
+async function readPlist(file: string): Promise<any> {
   const buf = await fs.readFile(file);
   if (buf.subarray(0, 8).toString("latin1") === "bplist00") {
     if (process.platform !== "darwin") throw new Error("binary plist");
@@ -56,4 +60,4 @@ async function readPlist(file) {
   return parsePlistXml(buf.toString("utf8"));
 }
 
-module.exports = { readPlist, parsePlistXml };
+export { readPlist, parsePlistXml };

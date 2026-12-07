@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Local history of a query tab: versions of its SQL kept on this machine
 // (on run, on save and while typing). Pick one to see what changed against
 // the editor and put it back.
@@ -10,20 +10,22 @@ import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
 const props = defineProps({ historyKey: String, current: String, title: String })
-const emit = defineEmits(['close', 'restore'])
+const emit = defineEmits<{ close: []; restore: [sql: string] }>()
 
-const items = ref([])
+interface Version { id: number; title: string | null; sql: string; reason: string | null; created_at: string }
+
+const items = ref<Version[]>([])
 const loading = ref(true)
 const sel = ref(0)
 onMounted(async () => {
   items.value = await call('app/localHistory', { key: props.historyKey }).catch(() => [])
   loading.value = false
 })
-const REASON = { run: t('executada'), save: t('salva'), edit: t('editando'), restore: t('antes de restaurar') }
-const when = (ts) => new Date(ts.replace(' ', 'T') + 'Z').toLocaleString(intl(), { dateStyle: 'short', timeStyle: 'medium' })
+const REASON: Record<string, string> = { run: t('executada'), save: t('salva'), edit: t('editando'), restore: t('antes de restaurar') }
+const when = (ts: string) => new Date(ts.replace(' ', 'T') + 'Z').toLocaleString(intl(), { dateStyle: 'short', timeStyle: 'medium' })
 const chosen = computed(() => items.value[sel.value])
 // Old version → what the editor has now.
-const diff = computed(() => (chosen.value ? lineDiff(chosen.value.sql, props.current) : []))
+const diff = computed(() => (chosen.value ? lineDiff(chosen.value.sql, props.current!) : []))
 const same = computed(() => chosen.value && chosen.value.sql === props.current)
 const stats = computed(() => ({ add: diff.value.filter((d) => d.op === '+').length, del: diff.value.filter((d) => d.op === '-').length }))
 </script>
@@ -36,7 +38,7 @@ const stats = computed(() => ({ add: diff.value.filter((d) => d.op === '+').leng
       <div class="list">
         <button v-for="(h, i) in items" :key="h.id" class="ver" :class="{ on: sel === i }" @click="sel = i">
           <span class="w">{{ when(h.created_at) }}</span>
-          <span class="r">{{ REASON[h.reason] || h.reason || '' }}</span>
+          <span class="r">{{ REASON[h.reason!] || h.reason || '' }}</span>
         </button>
       </div>
       <div class="diff">
@@ -51,7 +53,7 @@ const stats = computed(() => ({ add: diff.value.filter((d) => d.op === '+').leng
       <span class="muted small">{{ t('− só nesta versão · + só no editor') }}</span>
       <span class="grow" />
       <button class="btn" @click="emit('close')">{{ t('Fechar') }}</button>
-      <button class="btn primary" :disabled="!chosen || same" @click="emit('restore', chosen.sql)"><Icon name="undo" :size="13" /> {{ t('Restaurar esta versão') }}</button>
+      <button class="btn primary" :disabled="!chosen || same" @click="emit('restore', chosen!.sql)"><Icon name="undo" :size="13" /> {{ t('Restaurar esta versão') }}</button>
     </template>
   </Modal>
 </template>

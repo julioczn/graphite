@@ -4,38 +4,100 @@
 // own file copied from another machine). Results stay here, passwords
 // included; the window gets a preview without them and refers to the result
 // by a token when it imports.
-const fs = require("node:fs/promises");
-const crypto = require("node:crypto");
-const { exists, t } = require("./common.cjs");
+import fs from "node:fs/promises";
+import crypto from "node:crypto";
+import { exists, t } from "./common.cts";
+import type { Importer, ImportResult, ImportedConnection, ImportedConfig, ImportedQuery } from "./common.cts";
+import dbeaver from "./dbeaver.cts";
+import datagrip from "./datagrip.cts";
+import beekeeper from "./beekeeper.cts";
+import tableplus from "./tableplus.cts";
+import navicat from "./navicat.cts";
+import pgadmin from "./pgadmin.cts";
+import workbench from "./workbench.cts";
+import heidisql from "./heidisql.cts";
+import sequelace from "./sequelace.cts";
+import dbgate from "./dbgate.cts";
+import compass from "./compass.cts";
+import redisinsight from "./redisinsight.cts";
+import vscode from "./vscode.cts";
 
-const IMPORTERS = [
-  require("./dbeaver.cjs"),
-  require("./datagrip.cjs"),
-  require("./beekeeper.cjs"),
-  require("./tableplus.cjs"),
-  require("./navicat.cjs"),
-  require("./pgadmin.cjs"),
-  require("./workbench.cjs"),
-  require("./heidisql.cjs"),
-  require("./sequelace.cjs"),
-  require("./dbgate.cjs"),
-  require("./compass.cjs"),
-  require("./redisinsight.cjs"),
-  require("./vscode.cjs"),
+const IMPORTERS: Importer[] = [
+  dbeaver,
+  datagrip,
+  beekeeper,
+  tableplus,
+  navicat,
+  pgadmin,
+  workbench,
+  heidisql,
+  sequelace,
+  dbgate,
+  compass,
+  redisinsight,
+  vscode,
 ];
 
-const sessions = new Map(); // token → { tool, label, path, connections, queries }
+/** A file read, kept here (passwords included) under a token. */
+interface ReadSession {
+  tool: string;
+  label: string;
+  path: string;
+  connections: ImportedConnection[];
+  queries: ImportedQuery[];
+  warnings: string[];
+}
 
-function remember(imp, file, result) {
+/** What the window sees of a connection. */
+export interface ConnectionPreview {
+  i: number;
+  name: string;
+  type: string;
+  config: ImportedConfig | null;
+  folder: string;
+  hasPassword: boolean;
+  passwordElsewhere: boolean;
+  skip: string | null;
+  notes: string[];
+}
+
+/** What the window sees of a file read: no passwords. */
+export interface ImportPreview {
+  token: string;
+  tool: string;
+  label: string;
+  path: string;
+  warnings: string[];
+  queries: { title: string; lines: number }[];
+  connections: ConnectionPreview[];
+}
+
+/** What the window picked to import. */
+export interface TakeOptions {
+  picks: number[];
+  withPasswords?: boolean;
+  withQueries?: boolean;
+}
+
+/** The chosen connections, with passwords, for app/importTool. */
+export interface TakeResult {
+  label: string;
+  connections: { name: string; type: string; config: ImportedConfig | undefined; password: string; sshSecret: string }[];
+  queries: ImportedQuery[];
+}
+
+const sessions = new Map<string, ReadSession>(); // token → { tool, label, path, connections, queries }
+
+function remember(imp: Importer, file: string, result: ImportResult): ImportPreview {
   const token = crypto.randomUUID();
-  const r = { tool: imp.id, label: result.label || imp.label, path: file, connections: result.connections || [], queries: result.queries || [], warnings: result.warnings || [] };
+  const r: ReadSession = { tool: imp.id, label: result.label || imp.label, path: file, connections: result.connections || [], queries: result.queries || [], warnings: result.warnings || [] };
   sessions.set(token, r);
-  if (sessions.size > 20) sessions.delete(sessions.keys().next().value);
+  if (sessions.size > 20) sessions.delete(sessions.keys().next().value!);
   return preview(token, r);
 }
 
 // What the window sees: no passwords.
-function preview(token, r) {
+function preview(token: string, r: ReadSession): ImportPreview {
   return {
     token,
     tool: r.tool,
@@ -57,7 +119,7 @@ function preview(token, r) {
   };
 }
 
-async function candidatesOf(imp) {
+async function candidatesOf(imp: Importer): Promise<string[]> {
   try {
     return [...new Set(await imp.candidates())];
   } catch {
@@ -66,8 +128,8 @@ async function candidatesOf(imp) {
 }
 
 // Every tool found on this machine, already read.
-async function detect() {
-  const found = [];
+async function detect(): Promise<ImportPreview[]> {
+  const found: ImportPreview[] = [];
   await Promise.all(
     IMPORTERS.map(async (imp) => {
       for (const file of await candidatesOf(imp)) {
@@ -86,9 +148,9 @@ async function detect() {
 }
 
 // A file the user picked: find which tool wrote it.
-async function readFile(file) {
+async function readFile(file: string): Promise<ImportPreview> {
   const fh = await fs.open(file, "r");
-  let head;
+  let head: Buffer;
   try {
     const buf = Buffer.alloc(64 * 1024);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
@@ -97,7 +159,7 @@ async function readFile(file) {
     await fh.close();
   }
   const text = head.toString("utf8");
-  const errors = [];
+  const errors: unknown[] = [];
   for (const imp of IMPORTERS) {
     let ok = false;
     try {
@@ -114,10 +176,10 @@ async function readFile(file) {
   throw new Error(t("Não reconheci este arquivo. Formatos aceitos: {list}.", { list: formats().join(", ") }));
 }
 
-const formats = () => IMPORTERS.flatMap((i) => i.formats || [i.label]);
+const formats = (): string[] => IMPORTERS.flatMap((i) => i.formats || [i.label]);
 
 // The chosen connections, with passwords, for the import itself.
-function take(token, { picks, withPasswords, withQueries }) {
+function take(token: string, { picks, withPasswords, withQueries }: TakeOptions): TakeResult {
   const r = sessions.get(token);
   if (!r) throw new Error(t("A leitura expirou. Abra a importação de novo."));
   const chosen = new Set(picks);
@@ -130,4 +192,4 @@ function take(token, { picks, withPasswords, withQueries }) {
   };
 }
 
-module.exports = { detect, readFile, take, formats, IMPORTERS };
+export { detect, readFile, take, formats, IMPORTERS };

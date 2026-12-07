@@ -1,27 +1,54 @@
-<script setup>
+<script setup lang="ts">
 // Server administration for one connection: live sessions (cancel / end
 // them), locks and who blocks whom, users / roles and their grants, and a few
 // health numbers. Reads run on a separate monitor connection (admin.cjs).
 import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { toast, useSession, newQueryTab } from '../lib/store'
+import type { AdminTab as AdminTabState } from '../lib/store'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 
-const props = defineProps({ tab: Object, active: Boolean })
+/** What this engine's admin module offers (admin/features, electron/lib/admin.cts). */
+interface AdminFeatures {
+  sessions?: boolean
+  locks?: boolean
+  users?: boolean
+  stats?: boolean
+  cancel?: boolean
+  kill?: boolean
+}
+/** A grid of admin/sessions, admin/locks, admin/users or admin/grants; admin/stats answers metrics and sections. */
+interface AdminGrid {
+  fields: string[]
+  rows: unknown[][]
+  /** Column holding the session id (sessions). */
+  pid?: string
+  /** The editor's own session id. */
+  self?: unknown
+  /** Column holding the user name (users). */
+  key?: string
+  metrics?: { label: string; value: unknown; hint?: string }[]
+  sections?: { title: string; hint?: string; fields: string[]; rows: unknown[][] }[]
+}
+/** admin/grants for the picked user: loading, failed, or its grid. */
+type GrantsState = Partial<AdminGrid> & { loading?: boolean; error?: string }
+
+const props = defineProps({ tab: { type: Object as PropType<AdminTabState>, required: true }, active: Boolean })
 const tab = props.tab
 const sess = useSession()
 const dialect = sess.connection.dialect
 
-const features = ref(null)
-const data = reactive({ sessions: null, locks: null, users: null, stats: null })
-const errors = reactive({})
+const features = ref<AdminFeatures | null>(null)
+const data = reactive<Record<string, AdminGrid | null>>({ sessions: null, locks: null, users: null, stats: null })
+const errors = reactive<Record<string, string | null>>({})
 const loading = ref(false)
 const filter = ref('')
-const selected = ref(null) // row index in the current grid
-const grants = ref(null)
+const selected = ref<number | null>(null) // row index in the current grid
+const grants = ref<GrantsState | null>(null)
 const auto = ref(true)
-let timer = null
+let timer: ReturnType<typeof setInterval> | undefined
 
 const VIEWS = computed(() => [
   { id: 'sessions', label: t('Sessões'), icon: 'activity', on: features.value?.sessions },
@@ -78,16 +105,16 @@ const rows = computed(() => {
   const q = filter.value.trim().toLowerCase()
   return g.rows.map((r, i) => ({ r, i })).filter(({ r }) => !q || r.some((v) => v !== null && String(v).toLowerCase().includes(q)))
 })
-const colIndex = (name) => (grid.value?.fields || []).findIndex((f) => String(f).toLowerCase() === String(name).toLowerCase())
-const pidOf = (row) => row[colIndex(grid.value.pid)]
-const isSelf = (row) => grid.value?.self != null && String(pidOf(row)) === String(grid.value.self)
+const colIndex = (name: unknown) => (grid.value?.fields || []).findIndex((f) => String(f).toLowerCase() === String(name).toLowerCase())
+const pidOf = (row: unknown[]) => row[colIndex(grid.value!.pid)]
+const isSelf = (row: unknown[]) => grid.value?.self != null && String(pidOf(row)) === String(grid.value.self)
 const selRow = computed(() => (selected.value === null ? null : grid.value?.rows?.[selected.value]))
-const queryOf = (row) => row?.[colIndex('query')]
+const queryOf = (row: unknown[] | null | undefined) => row?.[colIndex('query')]
 
-const show = (v) => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
-const isNum = (v) => typeof v === 'number' || typeof v === 'bigint'
+const show = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+const isNum = (v: unknown) => typeof v === 'number' || typeof v === 'bigint'
 
-async function kill(mode) {
+async function kill(mode: 'cancel' | 'terminate') {
   const row = selRow.value
   if (!row) return
   const pid = pidOf(row)
@@ -103,11 +130,11 @@ async function kill(mode) {
   }
 }
 
-async function pick(i) {
+async function pick(i: number) {
   selected.value = i
   if (tab.view !== 'users') return
   grants.value = { loading: true }
-  const key = grid.value.rows[i][colIndex(grid.value.key)]
+  const key = grid.value!.rows[i][colIndex(grid.value!.key)]
   try {
     grants.value = await call('admin/grants', { sId: sess.key, user: key })
   } catch (e) {
@@ -119,21 +146,21 @@ async function pick(i) {
 const db = sess.connection.database || 'db'
 const schema = sess.connection.schema || 'public'
 function newUserSql() {
-  return {
+  return ({
     postgres: `create role novo_usuario login password 'troque-esta-senha';\ngrant connect on database "${db}" to novo_usuario;\ngrant usage on schema "${schema}" to novo_usuario;\ngrant select, insert, update, delete on all tables in schema "${schema}" to novo_usuario;\nalter default privileges in schema "${schema}" grant select, insert, update, delete on tables to novo_usuario;`,
     mysql: `create user 'novo_usuario'@'%' identified by 'troque-esta-senha';\ngrant select, insert, update, delete on \`${db}\`.* to 'novo_usuario'@'%';`,
     mssql: `create login novo_usuario with password = 'Troque-Esta-Senha1';\ncreate user novo_usuario for login novo_usuario;\nalter role db_datareader add member novo_usuario;\nalter role db_datawriter add member novo_usuario;`,
     oracle: `create user novo_usuario identified by "troque-esta-senha";\ngrant create session to novo_usuario;\ngrant select any table to novo_usuario;`,
     clickhouse: `create user novo_usuario identified with sha256_password by 'troque-esta-senha';\ngrant select on ${db}.* to novo_usuario;`,
     firebird: `create user novo_usuario password 'troque-esta-senha';`,
-  }[dialect]
+  } as Record<string, string>)[dialect]
 }
-function userSql(kind) {
+function userSql(kind: 'grant' | 'revoke' | 'password' | 'drop') {
   const row = selRow.value
   if (!row) return
-  const key = String(row[colIndex(grid.value.key)])
+  const key = String(row[colIndex(grid.value!.key)])
   const name = dialect === 'mysql' ? key : dialect === 'mssql' ? `[${key.replace(/]/g, ']]')}]` : dialect === 'clickhouse' ? `\`${key}\`` : `"${key.replace(/"/g, '""')}"`
-  const sql = {
+  const sql = ({
     grant: {
       postgres: `grant select on all tables in schema "${schema}" to ${name};`,
       mysql: `grant select on \`${db}\`.* to ${name};`,
@@ -166,7 +193,7 @@ function userSql(kind) {
       clickhouse: `drop user ${name};`,
       firebird: `drop user ${name};`,
     },
-  }[kind][dialect]
+  } as Record<string, Record<string, string>>)[kind][dialect]
   newQueryTab(sess, sql, `${kind.toUpperCase()} ${key}`)
 }
 </script>
@@ -228,8 +255,8 @@ function userSql(kind) {
             <h4>{{ t('Sessão {pid}', { pid: pidOf(selRow) }) }} <span v-if="isSelf(selRow)" class="tbadge strong">{{ t('seu editor') }}</span></h4>
             <pre v-if="queryOf(selRow)" class="tpre">{{ queryOf(selRow) }}</pre>
             <div class="actions">
-              <button v-if="features.cancel" class="btn sm" @click="kill('cancel')"><Icon name="stop" :size="12" /> {{ t('Cancelar consulta') }}</button>
-              <button v-if="features.kill" class="btn sm" @click="kill('terminate')"><Icon name="power" :size="12" /> {{ t('Encerrar sessão') }}</button>
+              <button v-if="features!.cancel" class="btn sm" @click="kill('cancel')"><Icon name="stop" :size="12" /> {{ t('Cancelar consulta') }}</button>
+              <button v-if="features!.kill" class="btn sm" @click="kill('terminate')"><Icon name="power" :size="12" /> {{ t('Encerrar sessão') }}</button>
             </div>
           </template>
           <p v-else class="muted small">{{ t('Clique numa sessão para ver a consulta e cancelá-la.') }}</p>
@@ -257,7 +284,7 @@ function userSql(kind) {
                 <thead><tr><th v-for="f in grants.fields" :key="f">{{ f }}</th></tr></thead>
                 <tbody><tr v-for="(r, i) in grants.rows" :key="i"><td v-for="(v, j) in r" :key="j" :class="{ null: v === null }">{{ show(v) }}</td></tr></tbody>
               </table>
-              <div v-if="!grants.rows.length" class="muted pad small">{{ t('Nenhuma permissão direta.') }}</div>
+              <div v-if="!grants.rows!.length" class="muted pad small">{{ t('Nenhuma permissão direta.') }}</div>
             </div>
           </template>
           <p v-else class="muted small">{{ t('Clique num usuário para ver as permissões.') }}</p>

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Update entry point. Connection screen: a full-width button showing the
 // version, or "Update available". Workspace rail (compact): an icon shown only
 // when there is an update. Both open UpdateDialog. One root element so the

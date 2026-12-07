@@ -2,13 +2,15 @@
 // Connections", connections: [...] }), or the app's own Connections/*.json.
 // Exports protected with a passphrase, and secrets Compass keeps encrypted by
 // the system keychain, stay behind: the connection string comes without them.
-const path = require("node:path");
-const fs = require("node:fs/promises");
-const { APPDATA, isDir, readJson, makeConn, t } = require("./common.cjs");
+import path from "node:path";
+import fs from "node:fs/promises";
+import { APPDATA, isDir, readJson, makeConn, t } from "./common.cts";
+import type { ImportedConnection, Importer } from "./common.cts";
 
 const DIRS = ["MongoDB Compass", "MongoDB Compass Readonly", "MongoDB Compass Isolated Edition"];
 
-function fromInfo(info) {
+// `info`: a connection from Compass's JSON (read loosely)
+function fromInfo(info: any): ImportedConnection {
   const opts = info.connectionOptions || {};
   const cs = String(opts.connectionString || "");
   let url = cs;
@@ -24,7 +26,7 @@ function fromInfo(info) {
     u.password = "";
     url = u.toString();
   } catch {}
-  const notes = [];
+  const notes: string[] = [];
   const tun = opts.sshTunnel;
   return makeConn({
     name: info.favorite?.name || info.name || url.replace(/^mongodb(\+srv)?:\/\//, "").split(/[/?]/)[0],
@@ -41,8 +43,8 @@ function fromInfo(info) {
   });
 }
 
-async function readDir(dir) {
-  const all = [];
+async function readDir(dir: string): Promise<ImportedConnection[]> {
+  const all: any[] = [];
   for (const f of (await fs.readdir(dir).catch(() => [])).filter((f) => f.endsWith(".json")).sort()) {
     try {
       const d = await readJson(path.join(dir, f));
@@ -55,13 +57,13 @@ async function readDir(dir) {
   return (favorites.length ? favorites : all).map(fromInfo);
 }
 
-module.exports = {
+export default {
   id: "compass",
   label: "MongoDB Compass",
   formats: ["MongoDB Compass (exported JSON)"],
   async candidates() {
     // The folder of saved connections: point at the folder's first file.
-    const out = [];
+    const out: string[] = [];
     for (const d of DIRS) {
       const dir = path.join(APPDATA(), d, "Connections");
       if (!(await isDir(dir))) continue;
@@ -74,7 +76,7 @@ module.exports = {
   async read(file) {
     const doc = await readJson(file);
     if (doc?.type === "Compass Connections" || Array.isArray(doc?.connections)) {
-      const warnings = doc.passphrase || doc.connections?.some((c) => typeof c.connectionSecrets === "string") ? [t("Exportação protegida por senha: os segredos não vêm junto.")] : [];
+      const warnings = doc.passphrase || doc.connections?.some((c: any) => typeof c.connectionSecrets === "string") ? [t("Exportação protegida por senha: os segredos não vêm junto.")] : [];
       return { connections: (doc.connections || []).map(fromInfo), queries: [], warnings };
     }
     // a file from Compass's own Connections folder: read the whole folder
@@ -83,4 +85,4 @@ module.exports = {
     if (!info.connectionOptions) throw new Error(t("Este arquivo não parece ser do MongoDB Compass."));
     return { connections: [fromInfo(info)], queries: [] };
   },
-};
+} satisfies Importer;

@@ -1,35 +1,51 @@
-<script setup>
+<script setup lang="ts">
 // Schema compare: tables, columns, indexes and foreign keys of a source
 // (this connection) against a target (this or another open connection, even
 // of another engine), and the migration script that brings the target in
 // line. The script opens in a query tab of the target, to review and run.
 import { ref, reactive, computed, watch } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { useSession, store, sessionLabel, newQueryTab, showSession, toast } from '../lib/store'
+import type { Session, CompareTab } from '../lib/store'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 
-const props = defineProps({ tab: Object, active: Boolean })
+type Status = 'added' | 'changed' | 'removed' | 'same'
+// electron/lib/compare.cjs
+interface TableDiff {
+  name: string
+  status: Status
+  changes: { on: string; kind: 'added' | 'changed' | 'removed'; what: string; detail?: string }[]
+  statements: string[]
+  warnings?: string[]
+}
+interface CompareResult {
+  cross?: boolean
+  tables: TableDiff[]
+}
+
+const props = defineProps({ tab: Object as PropType<CompareTab>, active: Boolean })
 const sess = useSession()
 
 const sqlSessions = computed(() => store.sessions.filter((x) => x.connection.caps?.sql !== false))
-const form = reactive({
+const form = reactive<{ schemaA: string | null; targetSId: Session['key']; schemaB: string | null }>({
   schemaA: sess.connection.schema ?? null,
   targetSId: sqlSessions.value.find((x) => x.key !== sess.key)?.key ?? sess.key,
   schemaB: null,
 })
-const schemasA = ref([])
-const schemasB = ref([])
+const schemasA = ref<string[]>([])
+const schemasB = ref<string[]>([])
 const running = ref(false)
-const error = ref(null)
-const result = ref(null)
-const picked = reactive({}) // table name -> included in the script
-const open = reactive({}) // table name -> details expanded
+const error = ref<string | null>(null)
+const result = ref<CompareResult | null>(null)
+const picked = reactive<Record<string, boolean>>({}) // table name -> included in the script
+const open = reactive<Record<string, boolean>>({}) // table name -> details expanded
 const hideSame = ref(true)
 
 const targetSess = computed(() => store.sessions.find((x) => x.key === form.targetSId))
-const listSchemas = async (s) => (s && s.connection.caps?.schemas && s.connection.dialect !== 'sqlite'
-  ? (await call('conn/listSchemas', { sId: s.key }).catch(() => [])).filter((x) => !x.system).map((x) => x.name)
+const listSchemas = async (s: Session | undefined): Promise<string[]> => (s && s.connection.caps?.schemas && s.connection.dialect !== 'sqlite'
+  ? (await call('conn/listSchemas', { sId: s.key }).catch(() => [])).filter((x: { system?: boolean }) => !x.system).map((x: { name: string }) => x.name)
   : [])
 
 watch(() => props.active, async (a) => {
@@ -39,7 +55,7 @@ watch(() => form.targetSId, async () => {
   const ts = targetSess.value
   schemasB.value = await listSchemas(ts)
   // Within one connection compare two schemas; otherwise the same name if it exists.
-  form.schemaB = ts?.key === sess.key ? schemasB.value.find((x) => x !== form.schemaA) ?? form.schemaA : schemasB.value.includes(form.schemaA) ? form.schemaA : ts?.connection.schema ?? null
+  form.schemaB = ts?.key === sess.key ? schemasB.value.find((x) => x !== form.schemaA) ?? form.schemaA : (schemasB.value as (string | null)[]).includes(form.schemaA) ? form.schemaA : ts?.connection.schema ?? null
 }, { immediate: true })
 
 async function run() {
@@ -48,7 +64,7 @@ async function run() {
   try {
     result.value = await call('compare/schemas', { sId: sess.key, schemaA: form.schemaA, targetSId: form.targetSId, schemaB: form.schemaB })
     for (const k of Object.keys(picked)) delete picked[k]
-    for (const x of result.value.tables) picked[x.name] = x.status === 'added' || x.status === 'changed'
+    for (const x of result.value!.tables) picked[x.name] = x.status === 'added' || x.status === 'changed'
   } catch (e) {
     error.value = e.message
   } finally {
@@ -57,13 +73,13 @@ async function run() {
 }
 
 const counts = computed(() => {
-  const c = { added: 0, changed: 0, removed: 0, same: 0 }
+  const c: Record<Status, number> = { added: 0, changed: 0, removed: 0, same: 0 }
   for (const x of result.value?.tables || []) c[x.status]++
   return c
 })
 const shown = computed(() => (result.value?.tables || []).filter((x) => !hideSame.value || x.status !== 'same'))
 const STATUS = computed(() => ({ added: t('falta no destino'), changed: t('diferente'), removed: t('só no destino'), same: t('igual') }))
-const KIND = { added: '+', removed: '−', changed: '~' }
+const KIND: Record<string, string> = { added: '+', removed: '−', changed: '~' }
 const script = computed(() => (result.value?.tables || []).filter((x) => picked[x.name] && x.statements.length).flatMap((x) => [`-- ${x.name}: ${STATUS.value[x.status]}`, ...x.statements, '']))
 const dropsColumns = computed(() => (result.value?.tables || []).some((x) => picked[x.name] && x.changes.some((c) => c.on === 'column' && c.kind === 'removed')))
 
@@ -74,7 +90,7 @@ function openScript() {
   newQueryTab(ts, head + script.value.join('\n'), t('Migração'))
   if (ts.key !== sess.key) showSession(ts.key)
 }
-function setAll(on) {
+function setAll(on: boolean) {
   for (const x of shown.value) if (x.statements.length) picked[x.name] = on
 }
 </script>

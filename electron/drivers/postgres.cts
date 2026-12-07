@@ -1,44 +1,51 @@
-const pg = require('pg')
-const { normaliseRows, erFrom } = require('../lib/sql.cjs')
-const { tlsOptions, modeOf } = require('../lib/tls.cjs')
+import pg from 'pg'
+import type { Client, CustomTypesConfig, FieldDef, QueryArrayResult } from 'pg'
+import { normaliseRows, erFrom, type ErColumnRow, type ErFromModel } from '../lib/sql.cts'
+import { tlsOptions, modeOf } from '../lib/tls.cts'
+import type { Driver, DriverConfig, ExecOptions, ExecResult, StreamOptions, RowsResult, ColumnOrigin, SchemaInfo, TableInfo, ColumnInfo, IndexInfo, SchemaMap } from './types.cts'
 
 // Keep temporal types as the server formats them instead of JS Dates.
 const RAW_TYPES = new Set([1082, 1083, 1114, 1184, 1266])
-const types = {
-  getTypeParser: (oid, format) => (RAW_TYPES.has(oid) ? (v) => v : pg.types.getTypeParser(oid, format)),
+const types: CustomTypesConfig = {
+  getTypeParser: (oid, format) => (RAW_TYPES.has(oid) ? (v: string) => v : pg.types.getTypeParser(oid, format)),
 }
 // Every value exactly as the server prints it: what a dump must write back.
-const TEXT_TYPES = { getTypeParser: () => (v) => v }
+const TEXT_TYPES: CustomTypesConfig = { getTypeParser: () => (v: string) => v }
 // Values shown in the grid. Only numbers, booleans and bytea (kept as bytes so
 // it is detected as binary) are parsed; everything else stays server text.
 // pg's default parsers turn interval, point, arrays and json into JS objects,
 // whose JSON form is not valid PostgreSQL input, so filtering or editing such
 // a cell would send back something like '{"days":1}' instead of '1 day'.
 const PARSED_FOR_GRID = new Set([16, 17, 21, 23, 26, 700, 701]) // bool, bytea, int2, int4, oid, float4, float8
-const GRID_TYPES = {
-  getTypeParser: (oid, format) => (PARSED_FOR_GRID.has(oid) ? pg.types.getTypeParser(oid, format) : (v) => v),
+const GRID_TYPES: CustomTypesConfig = {
+  getTypeParser: (oid, format) => (PARSED_FOR_GRID.has(oid) ? pg.types.getTypeParser(oid, format) : (v: string) => v),
 }
-const stripSemi = (sql) => sql.replace(/[\s;]+$/, '')
+const stripSemi = (sql: string) => sql.replace(/[\s;]+$/, '')
 
-class PostgresDriver {
-  constructor(config) {
+class PostgresDriver implements Driver {
+  declare config: DriverConfig
+  declare dialect: string
+  declare engine?: string
+  declare client: Client | null
+
+  constructor(config: DriverConfig) {
     this.config = config
     this.dialect = 'postgres'
   }
 
-  quote(id) {
+  quote(id: string): string {
     return `"${String(id).replace(/"/g, '""')}"`
   }
 
-  placeholder(i) {
+  placeholder(i: number): string {
     return `$${i}`
   }
 
-  qualified(table, schema) {
+  qualified(table: string, schema?: string | null): string {
     return schema ? `${this.quote(schema)}.${this.quote(table)}` : this.quote(table)
   }
 
-  async connect() {
+  async connect(): Promise<void> {
     const c = this.config
     this.client = new pg.Client({
       host: c.host || 'localhost',
@@ -55,13 +62,13 @@ class PostgresDriver {
     await this.client.connect()
   }
 
-  async disconnect() {
+  async disconnect(): Promise<void> {
     await this.client?.end().catch(() => {})
     this.client = null
   }
 
-  async version() {
-    const r = await this.client.query('select version() as v')
+  async version(): Promise<string> {
+    const r = await this.client!.query('select version() as v')
     const v = String(r.rows[0].v)
     if (/cockroachdb/i.test(v)) return 'CockroachDB ' + (/v[\d.]+/.exec(v)?.[0] || v)
     if (/redshift/i.test(v)) return 'Amazon Redshift ' + (/Redshift ([\d.]+)/i.exec(v)?.[1] || '')
@@ -71,25 +78,26 @@ class PostgresDriver {
   }
 
   // Backups and exports read from one consistent snapshot (on their own connection).
-  async beginSnapshot() {
+  async beginSnapshot(): Promise<void> {
     // CockroachDB is serializable by default; REPEATABLE READ needs a cluster setting.
-    await this.client.query(this.engine === 'cockroachdb' ? 'begin transaction read only' : 'begin isolation level repeatable read read only')
+    await this.client!.query(this.engine === 'cockroachdb' ? 'begin transaction read only' : 'begin isolation level repeatable read read only')
   }
 
-  async database() {
-    return this.client.database
+  async database(): Promise<string | undefined> {
+    return this.client!.database
   }
 
   // opts.raw: rows untouched ('text' = every value as server text); otherwise
   // values are read for display in the grid (see GRID_TYPES).
-  async execute(text, params = [], opts = {}) {
+  async execute(text: string, params: unknown[] = [], opts: ExecOptions = {}): Promise<ExecResult> {
     const types = opts.raw === 'text' ? TEXT_TYPES : opts.raw ? undefined : GRID_TYPES
-    const res = await this.client.query({ text, values: params, rowMode: 'array', ...(types && { types }) })
-    const last = Array.isArray(res) ? res[res.length - 1] : res
+    const res = await this.client!.query({ text, values: params, rowMode: 'array', ...(types && { types }) })
+    // A multi-statement text answers an array of results (pg's types don't say so).
+    const last: QueryArrayResult = Array.isArray(res) ? res[res.length - 1] : res
     if (last.fields && last.fields.length) {
       const fields = last.fields.map((f) => f.name)
       if (opts.raw) return { fields, rows: last.rows }
-      const binary = new Set()
+      const binary = new Set<number>()
       const rows = normaliseRows(last.rows, fields, binary)
       if (!opts.origins) return { fields, rows }
       return { fields, rows, origins: await this.origins(last.fields), binary: [...binary] }
@@ -98,10 +106,10 @@ class PostgresDriver {
   }
 
   // Map RowDescription (table oid, attnum) pairs back to schema.table.column.
-  async origins(pgFields) {
+  async origins(pgFields: FieldDef[]): Promise<(ColumnOrigin | null)[]> {
     const refs = pgFields.filter((f) => f.tableID && f.columnID)
     if (!refs.length) return pgFields.map(() => null)
-    const r = await this.client.query(
+    const r = await this.client!.query<{ rel: number, num: number, schema: string, table: string, column: string }>(
       `select c.oid::int as rel, a.attnum::int as num, n.nspname as schema, c.relname as "table", a.attname as "column"
        from pg_attribute a
        join pg_class c on c.oid = a.attrelid
@@ -118,8 +126,8 @@ class PostgresDriver {
 
   // Schemas of the connected database. Switching one sets search_path, so
   // unqualified names in the editor resolve there (public stays as fallback).
-  async listSchemas() {
-    const r = await this.client.query(`
+  async listSchemas(): Promise<SchemaInfo[]> {
+    const r = await this.client!.query<SchemaInfo>(`
       select nspname as name, nspname in ('information_schema') or nspname like 'pg\\_%' as system
       from pg_namespace
       where nspname not like 'pg\\_toast%' and nspname not like 'pg\\_temp\\_%'
@@ -127,33 +135,33 @@ class PostgresDriver {
     return r.rows
   }
 
-  async currentSchema() {
-    const r = await this.client.query('select current_schema() as s')
+  async currentSchema(): Promise<string> {
+    const r = await this.client!.query('select current_schema() as s')
     return r.rows[0].s || 'public'
   }
 
-  async useSchema(name) {
+  async useSchema(name: string): Promise<void> {
     const path = name === 'public' ? this.quote(name) : `${this.quote(name)}, public`
-    await this.client.query(`set search_path to ${path}`)
+    await this.client!.query(`set search_path to ${path}`)
   }
 
   // Batches of rows through a server-side cursor (needs an open transaction).
-  async *stream(sql, { batch = 1000, raw } = {}) {
-    await this.client.query(`declare graphite_cur no scroll cursor for ${stripSemi(sql)}`)
+  async *stream(sql: string, { batch = 1000, raw }: StreamOptions = {}): AsyncGenerator<RowsResult> {
+    await this.client!.query(`declare graphite_cur no scroll cursor for ${stripSemi(sql)}`)
     try {
       for (let first = true; ; first = false) {
-        const r = await this.client.query({ text: `fetch forward ${batch} from graphite_cur`, rowMode: 'array', ...(raw === 'text' && { types: TEXT_TYPES }) })
+        const r = await this.client!.query({ text: `fetch forward ${batch} from graphite_cur`, rowMode: 'array', ...(raw === 'text' && { types: TEXT_TYPES }) })
         const fields = r.fields.map((f) => f.name)
         if (r.rows.length || first) yield { fields, rows: raw ? r.rows : normaliseRows(r.rows, fields) }
         if (r.rows.length < batch) break
       }
     } finally {
-      await this.client.query('close graphite_cur').catch(() => {})
+      await this.client!.query('close graphite_cur').catch(() => {})
     }
   }
 
-  async erModel(schema) {
-    const cols = await this.client.query(
+  async erModel(schema?: string | null): Promise<ErFromModel> {
+    const cols = await this.client!.query<ErColumnRow>(
       `select c.relname as "table", case when c.relkind in ('v', 'm') then 'view' else 'table' end as kind,
               a.attname as name, format_type(a.atttypid, a.atttypmod) as type, not a.attnotnull as nullable,
               coalesce(a.attnum = any(pk.conkey), false) as "primary"
@@ -165,7 +173,7 @@ class PostgresDriver {
        order by c.relname, a.attnum`,
       [schema],
     )
-    const fks = await this.client.query(
+    const fks = await this.client!.query<{ name: string, table: string, ref_table: string, ref_schema: string, columns: string[], ref_columns: string[] }>(
       `select con.conname as name, c.relname as "table", rc.relname as ref_table, rn.nspname as ref_schema,
               (select array_agg(a.attname::text order by k.i) from unnest(con.conkey) with ordinality k(n, i)
                  join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.n) as columns,
@@ -182,8 +190,8 @@ class PostgresDriver {
     })))
   }
 
-  async listTables(schema) {
-    const r = await this.client.query(
+  async listTables(schema?: string | null): Promise<TableInfo[]> {
+    const r = await this.client!.query<TableInfo>(
       `select table_schema as schema, table_name as name,
               case table_type when 'VIEW' then 'view' else 'table' end as type
        from information_schema.tables
@@ -196,8 +204,8 @@ class PostgresDriver {
     return r.rows
   }
 
-  async listColumns(table, schema = 'public') {
-    const r = await this.client.query(
+  async listColumns(table: string, schema: string | null = 'public'): Promise<ColumnInfo[]> {
+    const r = await this.client!.query<ColumnInfo>(
       `select c.column_name as name,
               case when c.data_type = 'USER-DEFINED' then c.udt_name
                    when c.data_type = 'ARRAY' then substr(c.udt_name, 2) || '[]'
@@ -241,13 +249,13 @@ class PostgresDriver {
     return r.rows
   }
 
-  async schemaMap() {
+  async schemaMap(): Promise<SchemaMap> {
     const current = await this.currentSchema()
-    const r = await this.client.query(`
+    const r = await this.client!.query<{ table_schema: string, table_name: string, column_name: string }>(`
       select table_schema, table_name, column_name from information_schema.columns
       where table_schema not in ('pg_catalog', 'information_schema')
       order by table_schema, table_name, ordinal_position`)
-    const map = {}
+    const map: SchemaMap = {}
     for (const row of r.rows) {
       const key = row.table_schema === current ? row.table_name : `${row.table_schema}.${row.table_name}`
       ;(map[key] ||= []).push(row.column_name)
@@ -255,8 +263,8 @@ class PostgresDriver {
     return map
   }
 
-  async listIndexes(table, schema = 'public') {
-    const r = await this.client.query(
+  async listIndexes(table: string, schema: string | null = 'public'): Promise<IndexInfo[]> {
+    const r = await this.client!.query<IndexInfo>(
       `select i.relname as name, ix.indisunique as "unique", ix.indisprimary as "primary",
               array_agg(a.attname::text order by array_position(ix.indkey, a.attnum)) as columns
        from pg_class t
@@ -272,7 +280,7 @@ class PostgresDriver {
     return r.rows
   }
 
-  async createScript(table, schema = 'public') {
+  async createScript(table: string, schema: string | null = 'public'): Promise<string> {
     const cols = await this.listColumns(table, schema)
     const lines = cols.map((c) =>
       `  ${this.quote(c.name)} ${c.type}${c.nullable ? '' : ' NOT NULL'}${c.default ? ' DEFAULT ' + c.default : ''}`)
@@ -281,17 +289,18 @@ class PostgresDriver {
     return `CREATE TABLE ${this.qualified(table, schema)} (\n${lines.join(',\n')}\n);`
   }
 
-  async transaction(fn) {
-    await this.client.query('BEGIN')
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    await this.client!.query('BEGIN')
     try {
       const out = await fn()
-      await this.client.query('COMMIT')
+      await this.client!.query('COMMIT')
       return out
     } catch (e) {
-      await this.client.query('ROLLBACK')
+      await this.client!.query('ROLLBACK')
       throw e
     }
   }
 }
 
 module.exports = PostgresDriver
+export type { PostgresDriver }

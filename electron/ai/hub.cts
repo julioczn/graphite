@@ -8,12 +8,15 @@
 //   the database enforces; anything else is shown to the user, who approves
 //   or rejects it in the app before it runs.
 // - Every tool call lands in an activity log the UI shows.
-const { EventEmitter } = require('node:events')
-const { MessageChannelMain } = require('electron')
-const crypto = require('node:crypto')
-const fs = require('node:fs')
-const path = require('node:path')
-const { t } = require('../../shared/i18n.mjs')
+import { EventEmitter } from 'node:events'
+import { MessageChannelMain } from 'electron'
+import type { MessagePortMain, SafeStorage, UtilityProcess } from 'electron'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { t } from '../../shared/i18n.mts'
+import type { ColumnInfo, DriverConfig, IndexInfo, TableInfo } from '../drivers/types.cts'
+import type { ErFromModel } from '../lib/sql.cts'
 
 const IDLE_MS = 10 * 60 * 1000
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
@@ -21,19 +24,35 @@ const MAX_RESULT_CHARS = 60000
 
 // --- RPC to the utility process, on a port of our own ----------------------
 
+/** The utility process's answer to one call (see utility.cts reply()). */
+interface UtilReply {
+  id: number
+  result?: any
+  error?: { message: string; code?: string }
+}
+
+interface PendingCall {
+  resolve(value: any): void
+  reject(err: Error): void
+}
+
 class UtilBridge {
+  declare port: MessagePortMain | null
+  declare seq: number
+  declare pending: Map<number, PendingCall>
+
   constructor() {
     this.port = null
     this.seq = 0
     this.pending = new Map()
   }
 
-  attach(util) {
+  attach(util: UtilityProcess): void {
     for (const { reject } of this.pending.values()) reject(new Error(t('O processo de banco de dados reiniciou')))
     this.pending.clear()
     const { port1, port2 } = new MessageChannelMain()
     util.postMessage({ type: 'port', windowId: 'ai' }, [port1])
-    port2.on('message', ({ data }) => {
+    port2.on('message', ({ data }: { data: UtilReply }) => {
       const p = this.pending.get(data.id)
       if (!p) return
       this.pending.delete(data.id)
@@ -44,32 +63,170 @@ class UtilBridge {
     this.port = port2
   }
 
-  detach() {
+  detach(): void {
     for (const { reject } of this.pending.values()) reject(new Error(t('O processo de banco de dados foi encerrado')))
     this.pending.clear()
     this.port?.close()
     this.port = null
   }
 
-  call(name, args = {}) {
+  // T: what the handler answers (the utility's results are untyped JSON).
+  call<T = any>(name: string, args: Record<string, any> = {}): Promise<T> {
     if (!this.port) return Promise.reject(new Error(t('Processo de banco de dados indisponível')))
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const id = ++this.seq
       this.pending.set(id, { resolve, reject })
-      this.port.postMessage({ id, name, args })
+      this.port!.postMessage({ id, name, args })
     })
   }
 }
 
 // --- tool definitions (JSON Schema; MCP and the assistant both use these) ---
 
-const CONNECTION = {
+export interface ToolProperty {
+  type: 'string' | 'integer'
+  description?: string
+  minimum?: number
+  maximum?: number
+}
+
+// A type alias (not an interface) so it fits the SDKs' index-signature schema types.
+export type ToolSchema = {
+  type: 'object'
+  properties: Record<string, ToolProperty>
+  required?: string[]
+  additionalProperties: false
+}
+
+export interface ToolDef {
+  name: string
+  title: string
+  description: string
+  readOnly: boolean
+  schema: ToolSchema
+}
+
+/** Tool input from the model or an MCP client, after validate(). */
+export type ToolInput = Record<string, any>
+
+/** ctx.source: who is asking ("Claude Code", "Assistente"…). */
+export interface ToolContext {
+  source?: string
+}
+
+export interface ToolResult {
+  text: string
+  isError: boolean
+  status?: ActivityStatus
+}
+
+type ActivityStatus = 'running' | 'pending' | 'ok' | 'approved' | 'rejected' | 'error'
+
+/** One line of the activity log the UI shows. */
+export interface ActivityEntry {
+  id: string
+  at: number
+  source: string
+  tool: string
+  connection: string | null
+  sql: string | null
+  status: ActivityStatus
+  detail?: string
+  ms?: number
+}
+
+/** A statement of an agent's SQL, as lib/aiquery classifies it. */
+interface AiStatement {
+  sql: string
+  command: string
+  read: boolean
+  why?: string
+}
+
+/** One statement's outcome from lib/aiquery run(): rows (columns set), affected count or error. */
+type AiStatementResult = {
+  sql?: string
+  command?: string
+  error?: string
+  affected?: number
+  ms?: number
+} & ({ columns?: undefined } | { columns: string[]; rows: unknown[][]; truncated: boolean })
+
+/** What the utility's ai/query answers. */
+interface AiQueryResult {
+  needsApproval?: boolean
+  statements: AiStatement[]
+  results: AiStatementResult[]
+  failed?: boolean
+  rolledBack?: boolean
+}
+
+export interface ApprovalRequest {
+  source: string
+  connection: string
+  dialect: string
+  statements: AiStatement[]
+  reason: string
+}
+
+export interface Decision {
+  ok: boolean
+  reason?: string | null
+}
+
+interface Approval {
+  resolve(decision: Decision): void
+  timer: NodeJS.Timeout
+  request: ApprovalRequest & { id: string; at: number }
+}
+
+/** A connection an agent can use, as list_connections shows it. */
+export interface AgentConnection {
+  id: string
+  name: string
+  type: string
+  /** host:port/database, or the SQLite file. */
+  where: string | undefined
+  active: boolean
+  readOnly?: true
+}
+
+/** The connection open in the window (setActive). */
+export interface ActiveConnection {
+  name?: string
+  type: string
+  config: DriverConfig
+  savedId?: number
+  [key: string]: any
+}
+
+/** A saved connection as app/connections lists it. */
+interface SavedConnection {
+  id: number
+  name: string
+  type: string
+  config: DriverConfig
+  password?: string | null
+}
+
+/** An agent's own database session. */
+interface AgentSession {
+  sId: string
+  dialect: string
+  server: string
+  name: string
+  readOnly: boolean
+  schema: string | null | undefined
+  lastUsed: number
+}
+
+const CONNECTION: ToolProperty = {
   type: 'string',
   description: 'Connection to use: its id ("active", "saved:3") or the name shown by list_connections. If omitted, uses the connection open in the Graphite window.',
 }
-const SCHEMA = { type: 'string', description: 'Schema (PostgreSQL) or database (MySQL). If omitted, the connection\'s current one.' }
+const SCHEMA: ToolProperty = { type: 'string', description: 'Schema (PostgreSQL) or database (MySQL). If omitted, the connection\'s current one.' }
 
-const TOOLS = [
+const TOOLS: ToolDef[] = [
   {
     name: 'list_connections',
     title: 'List connections',
@@ -133,11 +290,12 @@ const TOOLS = [
 
 // Minimal check of model-supplied input against the schemas above (the
 // assistant streams tool input, so the API doesn't validate it for us).
-function validate(tool, input) {
+function validate(tool: ToolDef, input: unknown): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return t('entrada deve ser um objeto')
   const { properties, required = [] } = tool.schema
-  for (const k of required) if (input[k] === undefined || input[k] === '') return t('campo obrigatório: {field}', { field: k })
-  for (const [k, v] of Object.entries(input)) {
+  const fields = input as Record<string, unknown>
+  for (const k of required) if (fields[k] === undefined || fields[k] === '') return t('campo obrigatório: {field}', { field: k })
+  for (const [k, v] of Object.entries(fields)) {
     const p = properties[k]
     if (!p) return t('campo desconhecido: {field}', { field: k })
     if (v === null || v === undefined) continue
@@ -149,14 +307,46 @@ function validate(tool, input) {
 
 // --- settings ---------------------------------------------------------------
 
-const DEFAULTS = {
+export interface McpSettings {
+  enabled: boolean
+  port: number
+  token: string
+}
+
+export interface AssistantSettings {
+  provider: string
+  model: string
+  baseUrl: string
+  /** Encrypted API keys by destination (keyId()). */
+  keys: Record<string, string>
+}
+
+/** userData/ai.json */
+export interface AiData {
+  mcp: McpSettings
+  assistant: AssistantSettings
+}
+
+/** What the renderer sends to ai:update. */
+export interface AiSettingsPatch {
+  mcp?: Partial<McpSettings>
+  assistant?: Partial<Omit<AssistantSettings, 'keys'>> & { apiKey?: unknown }
+  regenerateToken?: boolean
+}
+
+export interface AiHubOptions {
+  userData: string
+  safeStorage: SafeStorage
+}
+
+const DEFAULTS: AiData = {
   mcp: { enabled: false, port: 7329, token: '' },
   // keys: one per destination ("anthropic", "openai:<origin>"), so switching
   // provider or URL never sends a key to a service it wasn't made for.
   assistant: { provider: 'anthropic', model: 'claude-opus-5-5', baseUrl: '', keys: {} },
 }
 
-function keyId(provider, baseUrl) {
+function keyId(provider: string, baseUrl: string): string {
   if (provider === 'anthropic') return 'anthropic'
   try {
     return 'openai:' + new URL(baseUrl).origin
@@ -166,7 +356,18 @@ function keyId(provider, baseUrl) {
 }
 
 class AiHub extends EventEmitter {
-  constructor({ userData, safeStorage }) {
+  declare util: UtilBridge
+  declare safeStorage: SafeStorage
+  declare file: string
+  declare sessions: Map<string, AgentSession>
+  declare opening: Map<string, Promise<AgentSession>>
+  declare active: ActiveConnection | null
+  declare approvals: Map<string, Approval>
+  declare activity: ActivityEntry[]
+  declare data: AiData
+  declare sweep: NodeJS.Timeout
+
+  constructor({ userData, safeStorage }: AiHubOptions) {
     super()
     this.util = new UtilBridge()
     this.safeStorage = safeStorage
@@ -183,12 +384,13 @@ class AiHub extends EventEmitter {
 
   // --- settings -------------------------------------------------------------
 
-  load() {
-    let saved = {}
+  load(): AiData {
+    // Parsed from disk: any shape.
+    let saved: any = {}
     try {
       saved = JSON.parse(fs.readFileSync(this.file, 'utf8'))
     } catch {}
-    const data = {
+    const data: AiData = {
       mcp: { ...DEFAULTS.mcp, ...saved.mcp },
       assistant: { ...DEFAULTS.assistant, ...saved.assistant, keys: { ...saved.assistant?.keys } },
     }
@@ -200,7 +402,7 @@ class AiHub extends EventEmitter {
     return data
   }
 
-  save() {
+  save(): void {
     fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600 })
   }
 
@@ -210,7 +412,7 @@ class AiHub extends EventEmitter {
     return { mcp: { ...this.data.mcp }, assistant: { ...assistant, keyIds: Object.keys(keys).filter((k) => keys[k]) } }
   }
 
-  update(patch = {}) {
+  update(patch: AiSettingsPatch = {}) {
     if (patch.mcp) Object.assign(this.data.mcp, pick(patch.mcp, ['enabled', 'port']))
     if (patch.assistant) {
       const a = pick(patch.assistant, ['provider', 'model', 'baseUrl'])
@@ -228,13 +430,13 @@ class AiHub extends EventEmitter {
     return this.publicSettings()
   }
 
-  encrypt(plain) {
+  encrypt(plain: string): string {
     if (!plain) return ''
     if (this.safeStorage.isEncryptionAvailable()) return 'enc:' + this.safeStorage.encryptString(plain).toString('base64')
     return 'b64:' + Buffer.from(plain, 'utf8').toString('base64')
   }
 
-  decrypt(stored) {
+  decrypt(stored: string | null | undefined): string {
     if (!stored) return ''
     if (stored.startsWith('enc:')) return this.safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'))
     if (stored.startsWith('b64:')) return Buffer.from(stored.slice(4), 'base64').toString('utf8')
@@ -242,33 +444,33 @@ class AiHub extends EventEmitter {
   }
 
   // Key saved for a provider + URL (default: the configured one; empty if none).
-  apiKey(provider = this.data.assistant.provider, baseUrl = this.data.assistant.baseUrl) {
+  apiKey(provider: string = this.data.assistant.provider, baseUrl: string = this.data.assistant.baseUrl): string {
     return this.decrypt(this.data.assistant.keys[keyId(provider, baseUrl)])
   }
 
   // --- connections and agent sessions -------------------------------------------
 
-  attachUtil(util) {
+  attachUtil(util: UtilityProcess): void {
     this.util.attach(util)
     this.sessions.clear() // their sIds died with the old process
     this.opening.clear()
   }
 
-  detachUtil() {
+  detachUtil(): void {
     this.util.detach()
     this.sessions.clear()
     this.opening.clear()
   }
 
   // Called by the window when it opens / closes a connection.
-  setActive(info) {
+  setActive(info: ActiveConnection | null | undefined): void {
     this.active = info && info.config ? info : null
     this.closeSession('active')
   }
 
-  async listConnections() {
-    const saved = await this.util.call('app/connections')
-    const out = []
+  async listConnections(): Promise<AgentConnection[]> {
+    const saved = await this.util.call<SavedConnection[]>('app/connections')
+    const out: AgentConnection[] = []
     if (this.active) out.push(describe('active', this.active.name || t('Conexão aberta'), this.active.type, this.active.config, true))
     for (const c of saved) {
       if (this.active?.savedId === c.id) continue // same database as "active"
@@ -277,7 +479,7 @@ class AiHub extends EventEmitter {
     return out
   }
 
-  async resolve(ref) {
+  async resolve(ref: unknown): Promise<AgentConnection> {
     const list = await this.listConnections()
     if (!ref) {
       if (this.active) return list[0]
@@ -290,13 +492,13 @@ class AiHub extends EventEmitter {
     return hit
   }
 
-  async configOf(id) {
+  async configOf(id: string): Promise<DriverConfig> {
     if (id === 'active') {
       if (!this.active) throw new Error(t('Nenhuma conexão aberta no Graphite'))
       return this.active.config
     }
     const n = Number(id.split(':')[1])
-    const c = (await this.util.call('app/connections')).find((x) => x.id === n)
+    const c = (await this.util.call<SavedConnection[]>('app/connections')).find((x) => x.id === n)
     if (!c) throw new Error(t('Conexão salva não encontrada'))
     // Without a saved password the connection only works if the server needs none.
     const ssh = c.config.ssh && { ...c.config.ssh, secret: c.config.ssh.secretEnc ? this.decrypt(c.config.ssh.secretEnc) : '' }
@@ -304,18 +506,18 @@ class AiHub extends EventEmitter {
     return { ...c.config, type: c.type, ...(c.type !== 'sqlite' && { password: c.password ? this.decrypt(c.password) : '' }), ...(ssh && { ssh }) }
   }
 
-  async session(conn) {
+  async session(conn: AgentConnection): Promise<AgentSession> {
     const cached = this.sessions.get(conn.id)
     if (cached) {
       cached.lastUsed = Date.now()
       return cached
     }
-    if (this.opening.has(conn.id)) return this.opening.get(conn.id)
+    if (this.opening.has(conn.id)) return this.opening.get(conn.id)!
     const p = (async () => {
       const config = await this.configOf(conn.id)
       const info = await this.util.call('conn/open', { config, autoCommit: true })
       // server: e.g. "CockroachDB v24.3.5" — tells the agent which SQL flavor to write.
-      const s = { sId: info.sId, dialect: info.dialect, server: info.version, name: conn.name, readOnly: !!config.readOnly, schema: info.schema, lastUsed: Date.now() }
+      const s: AgentSession = { sId: info.sId, dialect: info.dialect, server: info.version, name: conn.name, readOnly: !!config.readOnly, schema: info.schema, lastUsed: Date.now() }
       this.sessions.set(conn.id, s)
       return s
     })()
@@ -327,20 +529,20 @@ class AiHub extends EventEmitter {
     }
   }
 
-  closeSession(id) {
+  closeSession(id: string): void {
     const s = this.sessions.get(id)
     if (!s) return
     this.sessions.delete(id)
     this.util.call('conn/close', { sId: s.sId }).catch(() => {})
   }
 
-  closeIdle() {
+  closeIdle(): void {
     const now = Date.now()
     for (const [id, s] of this.sessions) if (now - s.lastUsed > IDLE_MS) this.closeSession(id)
   }
 
   // Agent sessions are dedicated, so switching their schema is harmless.
-  async useSchema(s, schema) {
+  async useSchema(s: AgentSession, schema: string | null | undefined): Promise<void> {
     if (!schema || s.dialect === 'sqlite' || schema === s.schema) return
     const r = await this.util.call('conn/useSchema', { sId: s.sId, schema })
     s.schema = r.schema
@@ -350,16 +552,16 @@ class AiHub extends EventEmitter {
 
   // Resolves true when the user approves in the window. The main process
   // forwards 'approval' events to a window and calls decide().
-  requestApproval(request) {
+  requestApproval(request: ApprovalRequest): Promise<Decision> {
     const id = crypto.randomUUID()
-    return new Promise((resolve) => {
+    return new Promise<Decision>((resolve) => {
       const timer = setTimeout(() => this.decide(id, false, t('tempo esgotado')), APPROVAL_TIMEOUT_MS)
       this.approvals.set(id, { resolve, timer, request: { id, ...request, at: Date.now() } })
-      this.emit('approval', this.approvals.get(id).request)
+      this.emit('approval', this.approvals.get(id)!.request)
     })
   }
 
-  decide(id, ok, reason) {
+  decide(id: string, ok: unknown, reason?: string | null): boolean {
     const a = this.approvals.get(id)
     if (!a) return false
     this.approvals.delete(id)
@@ -369,35 +571,35 @@ class AiHub extends EventEmitter {
     return true
   }
 
-  pendingApprovals() {
+  pendingApprovals(): Approval['request'][] {
     return [...this.approvals.values()].map((a) => a.request)
   }
 
   // --- activity log -------------------------------------------------------------
 
-  log(entry) {
-    const e = { id: crypto.randomUUID(), at: Date.now(), ...entry }
+  log(entry: Omit<ActivityEntry, 'id' | 'at'>): ActivityEntry {
+    const e: ActivityEntry = { id: crypto.randomUUID(), at: Date.now(), ...entry }
     this.activity.unshift(e)
     this.activity.length = Math.min(this.activity.length, 200)
     this.emit('activity', e)
     return e
   }
 
-  updateLog(e, patch) {
+  updateLog(e: ActivityEntry, patch: Partial<ActivityEntry>): void {
     Object.assign(e, patch)
     this.emit('activity', e)
   }
 
   // --- tools ----------------------------------------------------------------------
 
-  get tools() {
+  get tools(): ToolDef[] {
     return TOOLS
   }
 
   // ctx.source: who is asking ("Claude Code", "Assistente"…), shown in the
   // approval dialog and the activity log. Returns { text, isError, status }
   // (status: ok | approved | rejected | error).
-  async callTool(name, input = {}, ctx = {}) {
+  async callTool(name: string, input: ToolInput = {}, ctx: ToolContext = {}): Promise<ToolResult> {
     const tool = TOOLS.find((x) => x.name === name)
     if (!tool) return { text: t('Ferramenta desconhecida: {name}', { name }), isError: true }
     const invalid = validate(tool, input)
@@ -405,7 +607,8 @@ class AiHub extends EventEmitter {
     const entry = this.log({ source: ctx.source || t('Agente'), tool: name, connection: input.connection || null, sql: input.sql || null, status: 'running' })
     const t0 = Date.now()
     try {
-      const out = await this[`tool_${name}`](input, ctx, entry)
+      // tool_<name> methods below; the name was checked against TOOLS.
+      const out = await (this as unknown as Record<string, ToolMethod>)[`tool_${name}`](input, ctx, entry)
       const text = clip(typeof out === 'string' ? out : JSON.stringify(out, null, 1))
       if (entry.status === 'running') this.updateLog(entry, { status: 'ok' })
       this.updateLog(entry, { ms: Date.now() - t0 })
@@ -416,13 +619,13 @@ class AiHub extends EventEmitter {
     }
   }
 
-  async tool_list_connections() {
+  async tool_list_connections(): Promise<string | AgentConnection[]> {
     const list = await this.listConnections()
     if (!list.length) return 'No connections. The user needs to open or save a connection in Graphite.'
     return list
   }
 
-  async tool_list_schemas({ connection }, ctx, entry) {
+  async tool_list_schemas({ connection }: ToolInput, ctx: ToolContext, entry: ActivityEntry): Promise<unknown> {
     const conn = await this.resolve(connection)
     this.updateLog(entry, { connection: conn.name })
     const s = await this.session(conn)
@@ -430,23 +633,23 @@ class AiHub extends EventEmitter {
     return this.util.call('conn/listSchemas', { sId: s.sId })
   }
 
-  async tool_list_tables({ connection, schema }, ctx, entry) {
+  async tool_list_tables({ connection, schema }: ToolInput, ctx: ToolContext, entry: ActivityEntry) {
     const conn = await this.resolve(connection)
     this.updateLog(entry, { connection: conn.name })
     const s = await this.session(conn)
-    const tables = await this.util.call('conn/listTables', { sId: s.sId, schema: schema ?? s.schema ?? null })
+    const tables = await this.util.call<TableInfo[]>('conn/listTables', { sId: s.sId, schema: schema ?? s.schema ?? null })
     return { connection: conn.name, dialect: s.dialect, server: s.server, schema: schema ?? s.schema ?? null, tables: tables.map((x) => `${x.type === 'view' ? 'view' : 'table'} ${x.name}`) }
   }
 
-  async tool_describe_table({ connection, table, schema }, ctx, entry) {
+  async tool_describe_table({ connection, table, schema }: ToolInput, ctx: ToolContext, entry: ActivityEntry) {
     const conn = await this.resolve(connection)
     this.updateLog(entry, { connection: conn.name })
     const s = await this.session(conn)
     const args = { sId: s.sId, table, schema: schema ?? s.schema ?? undefined }
     const [columns, indexes, ddl] = await Promise.all([
-      this.util.call('conn/listColumns', args),
-      this.util.call('conn/listIndexes', args).catch(() => []),
-      this.util.call('conn/createScript', args).catch(() => ''),
+      this.util.call<ColumnInfo[]>('conn/listColumns', args),
+      this.util.call<IndexInfo[]>('conn/listIndexes', args).catch(() => []),
+      this.util.call<string>('conn/createScript', args).catch(() => ''),
     ])
     if (!columns.length) throw new Error(args.schema ? t('Tabela "{table}" não encontrada em {schema}', { table, schema: args.schema }) : t('Tabela "{table}" não encontrada', { table }))
     return {
@@ -466,13 +669,13 @@ class AiHub extends EventEmitter {
     }
   }
 
-  async tool_get_schema({ connection, schema }, ctx, entry) {
+  async tool_get_schema({ connection, schema }: ToolInput, ctx: ToolContext, entry: ActivityEntry): Promise<string> {
     const conn = await this.resolve(connection)
     this.updateLog(entry, { connection: conn.name })
     const s = await this.session(conn)
     await this.useSchema(s, schema)
-    const model = await this.util.call('er/model', { sId: s.sId })
-    const fk = new Map()
+    const model = await this.util.call<ErFromModel>('er/model', { sId: s.sId })
+    const fk = new Map<string, ErFromModel['relations']>()
     for (const r of model.relations) fk.set(r.from.table, [...(fk.get(r.from.table) || []), r])
     const lines = [`-- ${conn.name} · ${s.server || s.dialect}${model.schema ? ' · schema ' + model.schema : ''} · ${model.tables.length} tables`]
     for (const tb of model.tables) {
@@ -483,11 +686,11 @@ class AiHub extends EventEmitter {
     return lines.join('\n')
   }
 
-  async tool_run_query({ connection, sql, max_rows }, ctx, entry) {
+  async tool_run_query({ connection, sql, max_rows }: ToolInput, ctx: ToolContext, entry: ActivityEntry): Promise<string> {
     const conn = await this.resolve(connection)
     this.updateLog(entry, { connection: conn.name })
     const s = await this.session(conn)
-    let r = await this.util.call('ai/query', { sId: s.sId, sql, mode: 'read', maxRows: max_rows ?? 200 })
+    let r = await this.util.call<AiQueryResult>('ai/query', { sId: s.sId, sql, mode: 'read', maxRows: max_rows ?? 200 })
     if (r.needsApproval) {
       const writes = r.statements.filter((st) => !st.read)
       if (s.readOnly) {
@@ -507,28 +710,30 @@ class AiHub extends EventEmitter {
         return `The user REJECTED running this in Graphite${decision.reason ? ` (${decision.reason})` : ''}. Nothing was run. Do not try again without asking the user.`
       }
       this.updateLog(entry, { status: 'approved' })
-      r = await this.util.call('ai/query', { sId: s.sId, sql, mode: 'write', maxRows: max_rows ?? 200 })
+      r = await this.util.call<AiQueryResult>('ai/query', { sId: s.sId, sql, mode: 'write', maxRows: max_rows ?? 200 })
     }
     if (r.failed) this.updateLog(entry, { status: 'error', detail: r.results.find((x) => x.error)?.error })
     return formatResults(r, s.dialect)
   }
 }
 
-function pick(obj, keys) {
+type ToolMethod = (input: ToolInput, ctx: ToolContext, entry: ActivityEntry) => Promise<unknown>
+
+function pick(obj: Record<string, any>, keys: string[]): Record<string, any> {
   return Object.fromEntries(keys.filter((k) => obj[k] !== undefined).map((k) => [k, obj[k]]))
 }
 
-function describe(id, name, type, config, active) {
+function describe(id: string, name: string, type: string, config: DriverConfig, active: boolean): AgentConnection {
   const where = type === 'sqlite' ? config.file : `${config.host || 'localhost'}${config.port ? ':' + config.port : ''}${config.database ? '/' + config.database : ''}`
-  return { id, name, type, where, active, ...(config.readOnly && { readOnly: true }) }
+  return { id, name, type, where, active, ...(config.readOnly && { readOnly: true as const }) }
 }
 
-function clip(text) {
+function clip(text: string): string {
   return text.length > MAX_RESULT_CHARS ? text.slice(0, MAX_RESULT_CHARS) + `\n… (result cut at ${MAX_RESULT_CHARS} characters; use LIMIT or select fewer columns)` : text
 }
 
-function formatResults(r, dialect) {
-  const parts = []
+function formatResults(r: AiQueryResult, dialect: string): string {
+  const parts: string[] = []
   r.results.forEach((x, i) => {
     const head = `[${i + 1}] ${x.command || 'SQL'}`
     if (x.error) parts.push(`${head} — ERROR: ${x.error}`)
@@ -541,4 +746,4 @@ function formatResults(r, dialect) {
   return parts.join('\n\n')
 }
 
-module.exports = { AiHub, keyId, UtilBridge }
+export { AiHub, keyId, UtilBridge }

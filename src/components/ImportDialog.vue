@@ -1,17 +1,33 @@
-<script setup>
+<script setup lang="ts">
 // Import a CSV / TSV / JSON / JSON Lines / Excel file into a table (an
 // existing one, or a new one created from the file's columns). Step 1 picks
 // the file and reads a preview; step 2 maps file columns to table columns.
-import { reactive, ref, computed, watch } from 'vue'
+import { reactive, ref, computed, watch, type PropType } from 'vue'
 import { call, bridge } from '../lib/api'
 import { startJob, toast, tableKey, useSession } from '../lib/store'
 import { t } from '../lib/i18n'
-import { renderType } from '../../shared/ddl.mts'
+import { renderType, type CanonicalType, type TableRef } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
-const props = defineProps({ table: { type: Object, default: null } }) // preselected { name, schema }
-const emit = defineEmits(['close'])
+// import/preview (electron/lib/importer.cts): the file's first rows and what was detected.
+interface Preview {
+  format: string
+  delimiter?: string
+  sheets?: string[]
+  sheet?: string | null
+  fields: string[]
+  rows: unknown[][]
+  size?: number
+  decimal: string
+  dates: string
+  types: CanonicalType[]
+}
+interface TargetColumn { name: string; type: string; nullable: boolean; primary?: boolean; auto?: boolean; default?: string | null }
+interface Mapping { source: number | null; target: string; type: string; auto?: boolean }
+
+const props = defineProps({ table: { type: Object as PropType<TableRef | null>, default: null } }) // preselected { name, schema }
+const emit = defineEmits<{ close: [] }>()
 const sess = useSession()
 const dialect = sess.connection.dialect
 
@@ -21,7 +37,7 @@ const form = reactive({
   format: 'auto',
   delimiter: 'auto',
   header: true,
-  sheet: null,
+  sheet: null as string | null,
   decimal: 'auto',
   dates: 'auto',
   target: props.table ? tableKey(props.table, sess) : tables.value.length ? tableKey(tables.value[0], sess) : '',
@@ -34,11 +50,11 @@ const form = reactive({
   skipErrors: false,
   busy: false,
 })
-const preview = ref(null)
+const preview = ref<Preview | null>(null)
 const loading = ref(false)
-const error = ref(null)
-const mapping = ref([]) // [{ source: index | null, target, type }]
-const targetCols = ref([])
+const error = ref<string | null>(null)
+const mapping = ref<Mapping[]>([]) // [{ source: index | null, target, type }]
+const targetCols = ref<TargetColumn[]>([])
 
 const FORMATS = [
   { id: 'auto', label: t('Automático') },
@@ -54,11 +70,11 @@ async function chooseFile() {
   if (!file) return
   form.file = file
   form.sheet = null
-  if (!form.newName) form.newName = file.split(/[\\/]/).pop().replace(/\.[^.]+$/, '').replace(/[^\w]+/g, '_').toLowerCase()
+  if (!form.newName) form.newName = file.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '').replace(/[^\w]+/g, '_').toLowerCase()
   await load()
 }
 
-const opt = (v) => (v === 'auto' ? undefined : v)
+const opt = (v: string) => (v === 'auto' ? undefined : v)
 async function load() {
   if (!form.file) return
   loading.value = true
@@ -68,7 +84,7 @@ async function load() {
       file: form.file, format: opt(form.format), delimiter: opt(form.delimiter), header: form.header, sheet: form.sheet ?? undefined,
       decimal: opt(form.decimal), dates: opt(form.dates),
     })
-    form.sheet = preview.value.sheet ?? null
+    form.sheet = preview.value!.sheet ?? null
     await buildMapping()
   } catch (e) {
     error.value = e.message
@@ -82,8 +98,8 @@ watch(() => [form.format, form.delimiter, form.header, form.sheet, form.decimal]
 const targetTable = computed(() => tables.value.find((x) => tableKey(x, sess) === form.target))
 
 // File columns → table columns by name (case and punctuation ignored).
-const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '')
-const ident = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'col'
+const norm = (s: unknown) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '')
+const ident = (s: unknown) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'col'
 async function buildMapping() {
   const p = preview.value
   if (!p) return
@@ -106,7 +122,7 @@ const mapped = computed(() => mapping.value.filter((m) => m.source !== null && m
 const unmappedRequired = computed(() => form.create ? [] : targetCols.value.filter((c) => !c.nullable && !c.primary && c.default == null && !mapped.value.some((m) => m.target === c.name)).map((c) => c.name))
 const canStart = computed(() => preview.value && mapped.value.length && !form.busy && (form.create ? form.newName.trim() : targetTable.value))
 
-function sample(i) {
+function sample(i: number) {
   const v = preview.value?.rows?.[0]?.[i]
   return v === null || v === undefined ? '' : String(v)
 }
@@ -117,10 +133,10 @@ async function start() {
     const tbl = form.create ? { name: form.newName.trim(), schema: sess.connection.schema ?? null } : targetTable.value
     await startJob(sess, 'import/start', {
       file: form.file, format: opt(form.format), delimiter: opt(form.delimiter), header: form.header, sheet: form.sheet ?? undefined,
-      table: tbl.name, schema: tbl.schema ?? null, create: form.create,
+      table: tbl!.name, schema: tbl!.schema ?? null, create: form.create,
       mapping: mapped.value.map((m) => ({ source: m.source, target: m.target, type: form.create ? m.type : undefined })),
       mode: form.create ? 'append' : form.mode, emptyAsNull: form.emptyAsNull, nullText: form.nullText || undefined,
-      decimal: preview.value.decimal, dates: opt(form.dates) || preview.value.dates, atomic: form.atomic, skipErrors: form.skipErrors,
+      decimal: preview.value!.decimal, dates: opt(form.dates) || preview.value!.dates, atomic: form.atomic, skipErrors: form.skipErrors,
     })
     emit('close')
   } catch (e) {
@@ -151,8 +167,8 @@ async function start() {
           <option value=",">,</option><option value=";">;</option><option :value="'\t'">Tab</option><option value="|">|</option>
         </select>
       </label>
-      <label v-if="preview?.sheets?.length > 1">{{ t('Planilha') }}
-        <select v-model="form.sheet" class="input"><option v-for="s in preview.sheets" :key="s" :value="s">{{ s }}</option></select>
+      <label v-if="preview?.sheets?.length! > 1">{{ t('Planilha') }}
+        <select v-model="form.sheet" class="input"><option v-for="s in preview!.sheets" :key="s" :value="s">{{ s }}</option></select>
       </label>
       <label>{{ t('Decimal') }}
         <select v-model="form.decimal" class="input">
@@ -166,7 +182,7 @@ async function start() {
           <option value="ymd">2024-12-31</option><option value="dmy">31/12/2024</option><option value="mdy">12/31/2024</option>
         </select>
       </label>
-      <label v-if="['csv', 'tsv', 'xlsx'].includes(preview?.format)" class="check"><input v-model="form.header" type="checkbox" /> {{ t('Primeira linha é cabeçalho') }}</label>
+      <label v-if="['csv', 'tsv', 'xlsx'].includes(preview?.format!)" class="check"><input v-model="form.header" type="checkbox" /> {{ t('Primeira linha é cabeçalho') }}</label>
     </div>
 
     <div v-if="loading" class="muted">{{ t('Lendo o arquivo…') }}</div>

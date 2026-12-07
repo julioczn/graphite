@@ -1,13 +1,15 @@
 // MySQL Workbench: connections.xml (GRT format). Passwords are in the system
 // keychain (or Workbench's vault) and stay there.
-const path = require("node:path");
-const { HOME, APPDATA, readText, makeConn, t } = require("./common.cjs");
-const { parseXml, findAll, kids, textOf } = require("./xml.cjs");
+import path from "node:path";
+import { HOME, APPDATA, readText, makeConn, t } from "./common.cts";
+import { parseXml, findAll, kids, textOf } from "./xml.cts";
+import type { Importer } from "./common.cts";
+import type { XmlElement } from "./xml.cts";
 
 // <value type="dict" key="parameterValues"><value type="string" key="hostName">…
-const dictOf = (el) => Object.fromEntries(kids(el, "value").filter((v) => v.attrs.key).map((v) => [v.attrs.key, textOf(v)]));
+const dictOf = (el: XmlElement | undefined): Record<string, string> => Object.fromEntries(kids(el, "value").filter((v) => v.attrs.key).map((v) => [v.attrs.key, textOf(v)]));
 
-module.exports = {
+export default {
   id: "workbench",
   label: "MySQL Workbench",
   formats: ["MySQL Workbench (connections.xml)"],
@@ -51,4 +53,4 @@ module.exports = {
     });
     return { connections, queries: [] };
   },
-};
+} satisfies Importer;

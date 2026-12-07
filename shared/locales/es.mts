@@ -1,6 +1,6 @@
 // Spanish (neutral Latin American) translations. Keys are the pt-BR source text (see shared/i18n.mjs).
 // Check coverage with: node scripts/i18n-check.mjs
-export default {
+const es: Record<string, string> = {
   "-- escreva SQL aqui.  {all} executa tudo (ou a seleção), {current} executa a instrução atual": "-- escribe SQL aquí.  {all} ejecuta todo (o la selección), {current} ejecuta la instrucción actual",
   "— desmarcado, segue e lista os erros no fim": "— desmarcado, sigue y lista los errores al final",
   "— se algo falhar, nada é gravado": "— si algo falla, no se guarda nada",
@@ -1421,3 +1421,4 @@ export default {
   "Formatar SQL (a seleção ou o script)": "Formatear SQL (la selección o el script)",
   "Renomear: seleciona todos os usos do nome sob o cursor": "Renombrar: selecciona todos los usos del nombre bajo el cursor",
 }
+export default es

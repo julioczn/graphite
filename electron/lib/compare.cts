@@ -1,16 +1,99 @@
 // Compare two schemas (tables, columns, keys, indexes, foreign keys) and two
 // tables' data, on the same or different connections, and write the script
 // that makes the target look like the source.
-const ddl = require('../../shared/ddl.mjs')
-const { literal } = require('./dump.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import * as ddl from '../../shared/ddl.mts'
+import { literal } from './dump.cts'
+import type { Job } from './dump.cts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver, Row } from '../drivers/types.cts'
+
+// A table as compared: what model() reads, and what desired() asks the target to become.
+interface CmpColumn {
+  name: string
+  type: string
+  nullable: boolean
+  default: string | null
+  primary: boolean
+  auto: boolean
+  orig?: string
+}
+interface CmpIndex {
+  name: string
+  columns: string[]
+  unique: boolean
+}
+interface CmpForeignKey {
+  name?: string
+  columns: string[]
+  refTable: string
+  refColumns: string[]
+}
+interface CmpTable {
+  name: string
+  schema: string | null
+  columns: CmpColumn[]
+  indexes: CmpIndex[]
+  pkName?: string
+  foreignKeys: CmpForeignKey[]
+}
+
+export interface Change {
+  on: 'column' | 'key' | 'index' | 'fk'
+  kind: 'added' | 'changed' | 'removed'
+  what: string
+  detail: string
+}
+
+export interface TableDiff {
+  name: string
+  status: 'changed' | 'added' | 'removed' | 'same'
+  changes: Change[]
+  statements: string[]
+  warnings?: string[]
+}
+
+export interface SchemaComparison {
+  cross: boolean
+  dialect: string
+  tables: TableDiff[]
+}
+
+export interface TableSide {
+  table: string
+  schema?: string | null
+}
+
+export interface CompareDataArgs {
+  source: TableSide
+  target: TableSide
+  key?: string[]
+  columns?: string[]
+}
+
+export interface DataComparison {
+  key: string[]
+  columns: string[]
+  same: number
+  different: number
+  onlyInSource: number
+  onlyInTarget: number
+  samples: {
+    different: { key: unknown[], changes: { column: string, source: unknown, target: unknown }[] }[]
+    onlyInSource: unknown[][]
+    onlyInTarget: unknown[][]
+  }
+  script: string[]
+  scriptTruncated: boolean
+  fields?: string[]
+  rows?: number
+}
 
 // --- schema -------------------------------------------------------------------------
 // A schema's tables with columns, indexes and foreign keys.
-async function model(d, schema, onTable) {
+async function model(d: Driver, schema: string | null | undefined, onTable?: (name: string) => void): Promise<Map<string, CmpTable>> {
   const tables = (await d.listTables(schema ?? undefined)).filter((x) => x.type === 'table' && (!schema || !x.schema || x.schema === schema))
-  const er = await d.erModel(schema ?? (await d.currentSchema?.())).catch(() => ({ relations: [] }))
-  const out = new Map()
+  const er = await d.erModel!(schema ?? (await d.currentSchema?.())).catch(() => ({ relations: [] }))
+  const out = new Map<string, CmpTable>()
   for (const tb of tables) {
     onTable?.(tb.name)
     const [cols, idx] = await Promise.all([d.listColumns(tb.name, tb.schema ?? undefined), d.listIndexes(tb.name, tb.schema ?? undefined).catch(() => [])])
@@ -28,7 +111,7 @@ async function model(d, schema, onTable) {
 
 // Across engines types are compared in the target's terms: a source
 // varchar(120) and a SQLite TEXT are the same once mapped there.
-const typeKey = (type, cross, target) => {
+const typeKey = (type: string, cross: boolean, target?: string) => {
   if (!cross) return String(type).replace(/\s+/g, '').toLowerCase()
   const mapped = target ? ddl.mapType(type, target) : type
   const c = ddl.canonicalType(mapped)
@@ -40,7 +123,7 @@ const typeKey = (type, cross, target) => {
 
 // The source table as it should be in the target engine: names matched to
 // the target's columns (orig), types mapped when the engines differ.
-function desired(src, dst, dialect, cross) {
+function desired(src: CmpTable, dst: CmpTable | null | undefined, dialect: string, cross: boolean): CmpTable {
   const byName = new Map((dst?.columns || []).map((c) => [c.name.toLowerCase(), c]))
   return {
     name: dst?.name || src.name,
@@ -66,14 +149,14 @@ function desired(src, dst, dialect, cross) {
   }
 }
 
-const sameCols = (a, b) => a.columns.join(',').toLowerCase() === b.columns.join(',').toLowerCase()
+const sameCols = (a: CmpIndex, b: CmpIndex) => a.columns.join(',').toLowerCase() === b.columns.join(',').toLowerCase()
 // Target indexes that back a foreign key (MySQL / MariaDB need them).
-const fkIndexes = (dst, dialect) => (dialect === 'mysql'
+const fkIndexes = (dst: CmpTable, dialect: string) => (dialect === 'mysql'
   ? dst.indexes.filter((i) => !i.unique && dst.foreignKeys.some((f) => f.columns.slice(0, i.columns.length).join(',').toLowerCase() === i.columns.join(',').toLowerCase()))
   : [])
 
-function tableChanges(src, dst, cross, dialect) {
-  const changes = []
+function tableChanges(src: CmpTable, dst: CmpTable, cross: boolean, dialect: string): Change[] {
+  const changes: Change[] = []
   const s = new Map(src.columns.map((c) => [c.name.toLowerCase(), c]))
   const d = new Map(dst.columns.map((c) => [c.name.toLowerCase(), c]))
   for (const [k, c] of s) {
@@ -87,13 +170,13 @@ function tableChanges(src, dst, cross, dialect) {
     }
   }
   for (const [k, o] of d) if (!s.has(k)) changes.push({ on: 'column', kind: 'removed', what: t('coluna {name}', { name: o.name }), detail: o.type })
-  const ix = (list) => new Map(list.map((i) => [`${i.unique ? 'u' : ''}(${i.columns.join(',').toLowerCase()})`, i]))
+  const ix = (list: CmpIndex[]) => new Map(list.map((i) => [`${i.unique ? 'u' : ''}(${i.columns.join(',').toLowerCase()})`, i]))
   const si = ix(src.indexes)
   const di = ix(dst.indexes)
   for (const [k, i] of si) if (!di.has(k)) changes.push({ on: 'index', kind: 'added', what: t('índice {name}', { name: i.name }), detail: `${i.unique ? 'UNIQUE ' : ''}(${i.columns.join(', ')})` })
   const keep = fkIndexes(dst, dialect)
   for (const [k, i] of di) if (!si.has(k) && !keep.includes(i)) changes.push({ on: 'index', kind: 'removed', what: t('índice {name}', { name: i.name }), detail: `(${i.columns.join(', ')})` })
-  const fk = (list) => new Map(list.map((f) => [`(${f.columns.join(',')})->${f.refTable}(${f.refColumns.join(',')})`.toLowerCase(), f]))
+  const fk = (list: CmpForeignKey[]) => new Map(list.map((f) => [`(${f.columns.join(',')})->${f.refTable}(${f.refColumns.join(',')})`.toLowerCase(), f]))
   const sf = fk(src.foreignKeys)
   const df = fk(dst.foreignKeys)
   for (const [k, f] of sf) if (!df.has(k)) changes.push({ on: 'fk', kind: 'added', what: t('chave estrangeira {name}', { name: f.name }), detail: `→ ${f.refTable}` })
@@ -103,11 +186,11 @@ function tableChanges(src, dst, cross, dialect) {
 
 // Index and FK names must be unique per schema in some engines: compare them
 // by columns, and keep the target's names where the definition matches.
-function alignNames(want, dst) {
+function alignNames(want: CmpTable, dst: CmpTable | undefined): CmpTable {
   if (!dst) return want
-  const ixKey = (i) => `${i.unique ? 'u' : ''}(${i.columns.join(',').toLowerCase()})`
+  const ixKey = (i: CmpIndex) => `${i.unique ? 'u' : ''}(${i.columns.join(',').toLowerCase()})`
   const di = new Map(dst.indexes.map((i) => [ixKey(i), i]))
-  const fkKey = (f) => `(${f.columns.join(',')})->${f.refTable}(${f.refColumns.join(',')})`.toLowerCase()
+  const fkKey = (f: CmpForeignKey) => `(${f.columns.join(',')})->${f.refTable}(${f.refColumns.join(',')})`.toLowerCase()
   const df = new Map(dst.foreignKeys.map((f) => [fkKey(f), f]))
   return {
     ...want,
@@ -116,11 +199,15 @@ function alignNames(want, dst) {
   }
 }
 
-async function compareSchemas(a, b, { schemaA, schemaB }, onTable) {
+async function compareSchemas(
+  a: Driver, b: Driver,
+  { schemaA, schemaB }: { schemaA?: string | null, schemaB?: string | null },
+  onTable?: (name: string) => void,
+): Promise<SchemaComparison> {
   const cross = a.dialect !== b.dialect
   const [ma, mb] = [await model(a, schemaA, onTable), await model(b, schemaB, onTable)]
   const dialect = b.dialect
-  const tables = []
+  const tables: TableDiff[] = []
   for (const [k, src] of ma) {
     const dst = mb.get(k)
     if (!dst) {
@@ -149,7 +236,7 @@ async function compareSchemas(a, b, { schemaA, schemaB }, onTable) {
 
 // --- data -----------------------------------------------------------------------------
 // One spelling per value, so 10.50 = 10.5, true = 1 and a Date = its text.
-function norm(v) {
+function norm(v: unknown): string | null {
   if (v === null || v === undefined) return null
   if (typeof v === 'boolean') return v ? '1' : '0'
   if (typeof v === 'bigint') return v.toString()
@@ -163,7 +250,7 @@ function norm(v) {
   return s
 }
 
-function sqlLiteral(dialect, v) {
+function sqlLiteral(dialect: string, v: unknown): string {
   if (typeof v === 'boolean' && ['mssql', 'oracle', 'sqlite', 'mysql', 'firebird'].includes(dialect)) return v ? '1' : '0'
   if (v instanceof Uint8Array) {
     const hex = Buffer.from(v).toString('hex')
@@ -180,7 +267,7 @@ const SAMPLE = 300
 const SCRIPT_LIMIT = 20000
 
 // args: { source: { table, schema }, target: { table, schema }, key: [col], columns?: [col] }
-async function compareData(a, b, args, job) {
+async function compareData(a: Driver, b: Driver, args: CompareDataArgs, job: Job): Promise<DataComparison> {
   const S = args.source
   const T = args.target
   const [ca, cb] = await Promise.all([a.listColumns(S.table, S.schema ?? undefined), b.listColumns(T.table, T.schema ?? undefined)])
@@ -191,8 +278,8 @@ async function compareData(a, b, args, job) {
   for (const k of key) if (!tcol.has(k.toLowerCase())) throw new Error(t('A coluna {column} não existe no destino', { column: k }))
   const cols = (args.columns?.length ? args.columns : common).filter((c) => !key.includes(c))
   const srcCols = [...key, ...cols]
-  const dstCols = srcCols.map((c) => tcol.get(c.toLowerCase()))
-  const select = (d, list, tb) => `select ${list.map((c) => d.quote(c)).join(', ')} from ${d.qualified(tb.table, tb.schema)}`
+  const dstCols = srcCols.map((c) => tcol.get(c.toLowerCase())!)
+  const select = (d: Driver, list: string[], tb: TableSide) => `select ${list.map((c) => d.quote(c)).join(', ')} from ${d.qualified(tb.table, tb.schema)}`
 
   if (b.beginSnapshot) await b.beginSnapshot()
   if (a.beginSnapshot) await a.beginSnapshot()
@@ -200,7 +287,7 @@ async function compareData(a, b, args, job) {
 
   // Target rows by key.
   job.table(T.table)
-  const target = new Map()
+  const target = new Map<string, Row>()
   for await (const batch of b.stream(select(b, dstCols, T), { batch: 2000, raw: true })) {
     job.check()
     for (const row of batch.rows) {
@@ -212,12 +299,12 @@ async function compareData(a, b, args, job) {
   }
 
   job.table(S.table)
-  const result = { key, columns: cols, same: 0, different: 0, onlyInSource: 0, onlyInTarget: 0, samples: { different: [], onlyInSource: [], onlyInTarget: [] }, script: [], scriptTruncated: false }
-  const dq = (c) => b.quote(c)
+  const result: DataComparison = { key, columns: cols, same: 0, different: 0, onlyInSource: 0, onlyInTarget: 0, samples: { different: [], onlyInSource: [], onlyInTarget: [] }, script: [], scriptTruncated: false }
+  const dq = (c: string) => b.quote(c)
   const tname = b.qualified(T.table, T.schema)
-  const where = (row) => key.map((k, i) => (row[i] === null ? `${dq(tcol.get(k.toLowerCase()))} IS NULL` : `${dq(tcol.get(k.toLowerCase()))} = ${sqlLiteral(b.dialect, row[i])}`)).join(' AND ')
-  const push = (sql) => (result.script.length < SCRIPT_LIMIT ? result.script.push(sql) : (result.scriptTruncated = true))
-  const show = (v) => (v instanceof Uint8Array ? '\\x' + Buffer.from(v).toString('hex').slice(0, 64) : v instanceof Date ? v.toISOString() : typeof v === 'object' && v !== null ? JSON.stringify(v) : typeof v === 'bigint' ? v.toString() : v)
+  const where = (row: Row) => key.map((k, i) => (row[i] === null ? `${dq(tcol.get(k.toLowerCase())!)} IS NULL` : `${dq(tcol.get(k.toLowerCase())!)} = ${sqlLiteral(b.dialect, row[i])}`)).join(' AND ')
+  const push = (sql: string) => (result.script.length < SCRIPT_LIMIT ? result.script.push(sql) : (result.scriptTruncated = true))
+  const show = (v: unknown) => (v instanceof Uint8Array ? '\\x' + Buffer.from(v).toString('hex').slice(0, 64) : v instanceof Date ? v.toISOString() : typeof v === 'object' && v !== null ? JSON.stringify(v) : typeof v === 'bigint' ? v.toString() : v)
 
   for await (const batch of a.stream(select(a, srcCols, S), { batch: 2000, raw: true })) {
     job.check()
@@ -231,7 +318,7 @@ async function compareData(a, b, args, job) {
         continue
       }
       target.delete(k)
-      const diff = []
+      const diff: number[] = []
       for (let i = key.length; i < row.length; i++) if (norm(row[i]) !== norm(other[i])) diff.push(i)
       if (!diff.length) {
         result.same++
@@ -253,4 +340,4 @@ async function compareData(a, b, args, job) {
   return result
 }
 
-module.exports = { compareSchemas, compareData, norm }
+export { compareSchemas, compareData, norm }

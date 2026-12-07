@@ -14,7 +14,7 @@ if (!platform || !archs.length) {
   console.error('usage: native-bindings.mts <platform> <arch> [arch…]')
   process.exit(1)
 }
-const { version } = JSON.parse(readFileSync(path.join(root, 'node_modules/@duckdb/node-bindings/package.json'), 'utf8'))
+const { version }: { version: string } = JSON.parse(readFileSync(path.join(root, 'node_modules/@duckdb/node-bindings/package.json'), 'utf8'))
 const missing = archs
   .map((arch) => `@duckdb/node-bindings-${platform}-${arch}`)
   .filter((name) => !existsSync(path.join(root, 'node_modules', name, 'duckdb.node')))

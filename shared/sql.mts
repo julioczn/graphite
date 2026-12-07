@@ -1,5 +1,12 @@
 // Shared between the utility process (via require(esm)) and the renderer.
 
+/** A statement of a script and where it sits in it (end is exclusive). */
+export interface Statement {
+  text: string
+  start: number
+  end: number
+}
+
 // PL/SQL units: their bodies contain semicolons and end at a line with only "/".
 const PLSQL_START = /^(declare|begin|create\s+(or\s+replace\s+)?((editionable|noneditionable)\s+)?(procedure|function|package|trigger|type))\b/i
 const PLSQL_BEGIN_TX = /^begin\s*(;|$|work\b|transaction\b)/i
@@ -12,19 +19,19 @@ const TSQL_MODULE = /^(create|alter|create\s+or\s+alter)\s+(procedure|proc|funct
 // CREATE/ALTER PROCEDURE, FUNCTION, TRIGGER, VIEW run up to that line whole.
 // dialect 'oracle': a line with only / separates statements, and PL/SQL
 // blocks (DECLARE/BEGIN…, CREATE PROCEDURE…) run up to that line whole.
-export function splitStatements(input, dialect) {
+export function splitStatements(input: string, dialect?: string | null): Statement[] {
   // Redis: one command per line (redis-cli style), # starts a comment.
   if (dialect === 'redis') return splitLines(input)
-  const out = []
+  const out: Statement[] = []
   let start = 0
   let i = 0
   const n = input.length
 
-  const push = (end) => {
+  const push = (end: number) => {
     const raw = input.slice(start, end)
     if (stripComments(raw).trim()) out.push({ text: raw.trim(), start, end })
   }
-  const lineAt = (pos) => {
+  const lineAt = (pos: number) => {
     const eol = input.indexOf('\n', pos)
     return { text: input.slice(pos, eol === -1 ? n : eol), end: eol === -1 ? n : eol + 1 }
   }
@@ -84,8 +91,8 @@ export function splitStatements(input, dialect) {
   return out
 }
 
-function splitLines(input) {
-  const out = []
+function splitLines(input: string): Statement[] {
+  const out: Statement[] = []
   let pos = 0
   for (const line of input.split('\n')) {
     const text = line.trim()
@@ -95,11 +102,11 @@ function splitLines(input) {
   return out
 }
 
-export function stripComments(sql) {
+export function stripComments(sql: string): string {
   return sql.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
 }
 
-export function commandOf(sql) {
+export function commandOf(sql: string): string {
   const m = /^\s*([A-Za-z]+)/.exec(stripComments(sql))
   return m ? m[1].toUpperCase() : ''
 }

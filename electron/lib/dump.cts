@@ -9,26 +9,70 @@
 // sequences, functions, tables (without foreign keys), data, sequence values,
 // indexes, foreign keys, views, triggers. Owners and grants are left out
 // (like --no-owner --no-privileges).
-const fs = require('node:fs')
-const zlib = require('node:zlib')
-const { once } = require('node:events')
+import fs from 'node:fs'
+import zlib from 'node:zlib'
+import { once } from 'node:events'
+import type { Writable } from 'node:stream'
+import type { Client } from 'pg'
+import type { Connection, RowDataPacket } from 'mysql2/promise'
 // `t` is a common loop variable here, so the translator is `tr`.
-const { t: tr } = require('../../shared/i18n.mjs')
+import { t as tr } from '../../shared/i18n.mts'
+import type { Driver } from '../drivers/types.cts'
+
+/** Progress of a long-running job (lib/jobs.cjs startJob). */
+export interface Job {
+  readonly totalRows: number
+  readonly tableCount: number
+  check(): void
+  plan(tables: readonly unknown[], counts: Record<string, number>): void
+  table(name: string): void
+  rows: (n: number) => void
+}
+
+/** A SQL / data file being written (see createWriter). */
+export interface Writer {
+  write(s: string): Promise<void>
+  close(): Promise<void>
+  abort(): Promise<void>
+}
+
+export interface BackupOptions {
+  file: string
+  gzip?: boolean
+  structure?: boolean
+  data?: boolean
+  drop?: boolean
+  tables?: string[] | null
+  schemas?: string[]
+}
+
+export interface BackupResult {
+  file: string
+  size: number
+  rows: number
+  tables: number
+}
+
+// The drivers' own clients, for the engines the backup reads directly.
+type MysqlDriver = Driver & { conn: Connection }
+type PgDriver = Driver & { client: Client }
+// Takes the driver of its own dialect (see backup()).
+type DumpFn = (d: any, out: Writer, opts: BackupOptions, job: Job) => Promise<void>
 
 const ROWS_PER_INSERT = 200
 const MAX_INSERT_BYTES = 512 * 1024
 
 // --- output -------------------------------------------------------------------
 
-function createWriter(file, gzip) {
+function createWriter(file: string, gzip: boolean | undefined): Writer {
   const fileStream = fs.createWriteStream(file)
-  const target = gzip ? zlib.createGzip({ level: 6 }) : fileStream
+  const target: Writable = gzip ? zlib.createGzip({ level: 6 }) : fileStream
   if (gzip) target.pipe(fileStream)
-  let error = null
+  let error: Error | null = null
   fileStream.on('error', (e) => { error = e })
   target.on('error', (e) => { error = e })
   return {
-    async write(s) {
+    async write(s: string) {
       if (error) throw error
       if (!target.write(s)) await Promise.race([once(target, 'drain'), once(fileStream, 'error')])
       if (error) throw error
@@ -48,7 +92,7 @@ function createWriter(file, gzip) {
 
 // --- literals -----------------------------------------------------------------
 
-function literal(dialect, v) {
+function literal(dialect: string, v: unknown): string {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'bigint') return v.toString()
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : dialect === 'postgres' ? `'${v}'` : 'NULL'
@@ -61,7 +105,7 @@ function literal(dialect, v) {
   else if (typeof v === 'object') v = JSON.stringify(v)
   const s = String(v)
   if (dialect === 'mysql') {
-    return "'" + s.replace(/[\\'\0\n\r\x1a]/g, (c) => ({ '\\': '\\\\', "'": "\\'", '\0': '\\0', '\n': '\\n', '\r': '\\r', '\x1a': '\\Z' })[c]) + "'"
+    return "'" + s.replace(/[\\'\0\n\r\x1a]/g, (c) => ({ '\\': '\\\\', "'": "\\'", '\0': '\\0', '\n': '\\n', '\r': '\\r', '\x1a': '\\Z' } as Record<string, string>)[c]) + "'"
   }
   return "'" + s.replace(/'/g, "''") + "'"
 }
@@ -70,10 +114,14 @@ function literal(dialect, v) {
 
 // Stream one table's rows as multi-row INSERTs. `columns` limits/arranges the
 // inserted columns (PostgreSQL skips generated ones).
-async function writeRows(d, out, job, { from, target, columns, prefix = '' }, onRows) {
+async function writeRows(
+  d: Driver, out: Writer, job: Job,
+  { from, target, columns, prefix = '' }: { from: string, target: string, columns?: string[], prefix?: string },
+  onRows: (n: number) => void,
+): Promise<void> {
   const select = columns ? columns.map((c) => d.quote(c)).join(', ') : '*'
-  let head = null
-  let values = []
+  let head: string | null = null
+  let values: string[] = []
   let size = 0
   const flush = async () => {
     if (!values.length) return
@@ -95,7 +143,7 @@ async function writeRows(d, out, job, { from, target, columns, prefix = '' }, on
   await flush()
 }
 
-const banner = (d, scope, opts) => [
+const banner = (d: Driver, scope: string | undefined, opts: BackupOptions) => [
   '-- Graphite SQL backup',
   '-- ' + tr('Banco: {dialect} · {scope}', { dialect: d.dialect, scope }),
   '-- ' + tr('Gerado em: {date}', { date: new Date().toISOString() }),
@@ -105,14 +153,14 @@ const banner = (d, scope, opts) => [
 
 // --- SQLite -------------------------------------------------------------------------
 
-async function dumpSqlite(d, out, opts, job) {
+async function dumpSqlite(d: Driver, out: Writer, opts: BackupOptions, job: Job) {
   const objects = await d.execute(
     `select type, name, tbl_name, sql from sqlite_master
      where sql is not null and name not like 'sqlite_%' order by case type when 'table' then 0 when 'index' then 1 when 'view' then 2 else 3 end, rowid`,
   )
-  const all = objects.rows.map(([type, name, table, sql]) => ({ type, name, table, sql }))
+  const all = (objects.rows as string[][]).map(([type, name, table, sql]) => ({ type, name, table, sql }))
   const tables = all.filter((o) => o.type === 'table' && (!opts.tables || opts.tables.includes(o.name)))
-  const counts = {}
+  const counts: Record<string, number> = {}
   for (const t of tables) counts[t.name] = Number((await d.execute(`select count(*) from ${d.quote(t.name)}`)).rows[0][0])
   job.plan(tables, counts)
 
@@ -130,7 +178,7 @@ async function dumpSqlite(d, out, opts, job) {
   const names = new Set(tables.map((t) => t.name))
   if (opts.data) {
     const seq = await d.execute(`select name, seq from sqlite_sequence`).catch(() => ({ rows: [] }))
-    const keep = seq.rows.filter(([n]) => names.has(n))
+    const keep = seq.rows.filter(([n]: string[]) => names.has(n))
     if (keep.length) {
       await out.write('-- Contadores AUTOINCREMENT\n')
       for (const [n, v] of keep) {
@@ -151,12 +199,12 @@ async function dumpSqlite(d, out, opts, job) {
 
 // --- MySQL / MariaDB ----------------------------------------------------------------
 
-const stripDefiner = (sql) => sql.replace(/\s+DEFINER\s*=\s*(`[^`]*`|'[^']*'|\S+)@(`[^`]*`|'[^']*'|\S+)/i, '')
+const stripDefiner = (sql: string) => sql.replace(/\s+DEFINER\s*=\s*(`[^`]*`|'[^']*'|\S+)@(`[^`]*`|'[^']*'|\S+)/i, '')
 
-async function dumpMysql(d, out, opts, job) {
+async function dumpMysql(d: MysqlDriver, out: Writer, opts: BackupOptions, job: Job) {
   const db = await d.database()
   if (!db) throw new Error(tr('Selecione um banco antes de gerar o backup'))
-  const [objects] = await d.conn.query(
+  const [objects] = await d.conn.query<RowDataPacket[]>(
     `select table_name as name, table_type as type, coalesce(table_rows, 0) as estimate
      from information_schema.tables where table_schema = ? order by table_name`,
     [db],
@@ -178,7 +226,7 @@ async function dumpMysql(d, out, opts, job) {
     job.table(t.name)
     const q = d.quote(t.name)
     if (opts.structure) {
-      const [[row]] = await d.conn.query(`show create table ${q}`)
+      const [[row]] = await d.conn.query<RowDataPacket[]>(`show create table ${q}`)
       await out.write(`-- ${tr('Tabela {name}', { name: t.name })}\n`)
       if (opts.drop) await out.write(`DROP TABLE IF EXISTS ${q};\n`)
       await out.write(`${row['Create Table']};\n`)
@@ -189,17 +237,17 @@ async function dumpMysql(d, out, opts, job) {
 
   if (opts.structure && views.length) {
     // Create views in dependency order (a view may select from another view).
-    const defs = new Map()
+    const defs = new Map<string, string>()
     for (const v of views) {
-      const [[row]] = await d.conn.query(`show create view ${d.quote(v.name)}`)
+      const [[row]] = await d.conn.query<RowDataPacket[]>(`show create view ${d.quote(v.name)}`)
       // Drop the `db`. prefixes so the view can be restored into another database.
       defs.set(v.name, stripDefiner(row['Create View']).replace(/\s+SQL SECURITY DEFINER/i, '').split('`' + db + '`.').join(''))
     }
-    const done = new Set()
-    const visit = async (name, path = new Set()) => {
+    const done = new Set<string>()
+    const visit = async (name: string, path = new Set<string>()): Promise<void> => {
       if (done.has(name) || path.has(name)) return
       path.add(name)
-      for (const other of defs.keys()) if (other !== name && defs.get(name).includes('`' + other + '`')) await visit(other, path)
+      for (const other of defs.keys()) if (other !== name && defs.get(name)!.includes('`' + other + '`')) await visit(other, path)
       done.add(name)
       await out.write(`-- View ${name}\n${opts.drop ? `DROP VIEW IF EXISTS ${d.quote(name)};\n` : ''}${defs.get(name)};\n\n`)
     }
@@ -208,16 +256,16 @@ async function dumpMysql(d, out, opts, job) {
 
   if (opts.structure && !opts.tables) {
     // Bodies contain semicolons, so they go between DELIMITER lines like mysqldump.
-    const [triggers] = await d.conn.query('select trigger_name as name from information_schema.triggers where trigger_schema = ?', [db])
-    const [routines] = await d.conn.query('select routine_name as name, routine_type as type from information_schema.routines where routine_schema = ?', [db])
-    const blocks = []
+    const [triggers] = await d.conn.query<RowDataPacket[]>('select trigger_name as name from information_schema.triggers where trigger_schema = ?', [db])
+    const [routines] = await d.conn.query<RowDataPacket[]>('select routine_name as name, routine_type as type from information_schema.routines where routine_schema = ?', [db])
+    const blocks: { drop: string, sql: string }[] = []
     for (const r of routines) {
-      const [[row]] = await d.conn.query(`show create ${r.type.toLowerCase()} ${d.quote(r.name)}`)
+      const [[row]] = await d.conn.query<RowDataPacket[]>(`show create ${r.type.toLowerCase()} ${d.quote(r.name)}`)
       const body = row['Create Procedure'] || row['Create Function']
       if (body) blocks.push({ drop: `DROP ${r.type} IF EXISTS ${d.quote(r.name)}`, sql: stripDefiner(body) })
     }
     for (const t of triggers) {
-      const [[row]] = await d.conn.query(`show create trigger ${d.quote(t.name)}`)
+      const [[row]] = await d.conn.query<RowDataPacket[]>(`show create trigger ${d.quote(t.name)}`)
       blocks.push({ drop: `DROP TRIGGER IF EXISTS ${d.quote(t.name)}`, sql: stripDefiner(row['SQL Original Statement']) })
     }
     if (blocks.length) {
@@ -238,15 +286,25 @@ async function dumpMysql(d, out, opts, job) {
 
 // --- PostgreSQL ------------------------------------------------------------------------
 
-async function dumpPostgres(d, out, opts, job) {
-  const q = async (text, params = []) => (await d.client.query(text, params)).rows
+// Catalog rows read by dumpPostgres.
+type PgTable = { oid: number, schema: string, name: string, estimate: string, columns: PgColumn[] }
+type PgColumn = { name: string, type: string, notnull: boolean, def: string | null, identity: string, generated: string, coll: string | null }
+type PgSequence = {
+  schema: string, name: string, data_type: string, start_value: string, min_value: string, max_value: string,
+  increment_by: string, cycle: boolean, cache_size: string, last_value: string | null,
+  own_schema: string | null, own_table: string | null, own_column: string | null, identity: boolean
+}
+type PgView = { oid: number, schema: string, name: string, kind: string, def: string }
+
+async function dumpPostgres(d: PgDriver, out: Writer, opts: BackupOptions, job: Job) {
+  const q = async <T extends Record<string, any> = Record<string, any>>(text: string, params: unknown[] = []) => (await d.client.query<T>(text, params)).rows
   const schemas = opts.schemas?.length ? opts.schemas : [await d.currentSchema()]
-  const qi = (s, n) => `${d.quote(s)}.${d.quote(n)}`
+  const qi = (s: string, n: string) => `${d.quote(s)}.${d.quote(n)}`
   // Objects created by extensions are recreated by CREATE EXTENSION.
-  const notFromExtension = (cls, col = 'oid') =>
+  const notFromExtension = (cls: string, col = 'oid') =>
     `not exists (select 1 from pg_depend dep where dep.classid = '${cls}'::regclass and dep.objid = ${col} and dep.deptype = 'e')`
 
-  const tables = (await q(
+  const tables = (await q<PgTable>(
     `select c.oid, n.nspname as schema, c.relname as name, greatest(c.reltuples, 0)::bigint as estimate
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
      where n.nspname = any($1) and c.relkind in ('r', 'p') and not coalesce(c.relispartition, false) and ${notFromExtension('pg_class', 'c.oid')}
@@ -265,12 +323,12 @@ async function dumpPostgres(d, out, opts, job) {
   ].join('\n'))
 
   if (opts.structure && full) {
-    const exts = await q(`select e.extname, n.nspname from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname <> 'plpgsql' order by e.extname`)
+    const exts = await q<{ extname: string, nspname: string }>(`select e.extname, n.nspname from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname <> 'plpgsql' order by e.extname`)
     for (const e of exts) await out.write(`CREATE EXTENSION IF NOT EXISTS ${d.quote(e.extname)} WITH SCHEMA ${d.quote(e.nspname)};\n`)
-    for (const s of schemas) if (s !== 'public') await out.write(`CREATE SCHEMA IF NOT EXISTS ${d.quote(s)};\n`)
+    for (const s of schemas) if (s !== 'public') await out.write(`CREATE SCHEMA IF NOT EXISTS ${d.quote(s!)};\n`)
     await out.write('\n')
 
-    const enums = await q(
+    const enums = await q<{ schema: string, name: string, labels: string[] }>(
       `select n.nspname as schema, t.typname as name, array_agg(e.enumlabel::text order by e.enumsortorder) as labels
        from pg_type t join pg_namespace n on n.oid = t.typnamespace join pg_enum e on e.enumtypid = t.oid
        where n.nspname = any($1) and ${notFromExtension('pg_type', 't.oid')} group by 1, 2 order by 1, 2`,
@@ -285,7 +343,7 @@ async function dumpPostgres(d, out, opts, job) {
 
   // Columns first: they decide which sequences a partial backup needs.
   for (const t of tables) {
-    t.columns = await q(
+    t.columns = await q<PgColumn>(
       `select a.attname as name, format_type(a.atttypid, a.atttypmod) as type, a.attnotnull as notnull,
               pg_get_expr(ad.adbin, ad.adrelid) as def, a.attidentity as identity, a.attgenerated as generated,
               (select collname from pg_collation co where co.oid = a.attcollation and a.attcollation <> t.typcollation) as coll
@@ -297,7 +355,7 @@ async function dumpPostgres(d, out, opts, job) {
   }
 
   // Sequences that are not identity columns (those come with the table).
-  const sequences = await q(
+  const sequences = await q<PgSequence>(
     `select s.schemaname as schema, s.sequencename as name, s.data_type, s.start_value, s.min_value, s.max_value,
             s.increment_by, s.cycle, s.cache_size, s.last_value, own.schema as own_schema, own.tbl as own_table, own.col as own_column,
             exists (select 1 from pg_depend dep where dep.objid = c.oid and dep.classid = 'pg_class'::regclass and dep.deptype = 'i') as identity
@@ -323,7 +381,7 @@ async function dumpPostgres(d, out, opts, job) {
       await out.write(`CREATE SEQUENCE IF NOT EXISTS ${qi(s.schema, s.name)} AS ${s.data_type} START WITH ${s.start_value} INCREMENT BY ${s.increment_by} MINVALUE ${s.min_value} MAXVALUE ${s.max_value} CACHE ${s.cache_size}${s.cycle ? ' CYCLE' : ''};\n`)
     }
     if (full) {
-      const fns = await q(
+      const fns = await q<{ def: string }>(
         `select pg_get_functiondef(p.oid) as def from pg_proc p join pg_namespace n on n.oid = p.pronamespace
          where n.nspname = any($1) and p.prokind in ('f', 'p') and ${notFromExtension('pg_proc', 'p.oid')} order by p.oid`,
         [schemas],
@@ -342,7 +400,7 @@ async function dumpPostgres(d, out, opts, job) {
         if (c.notnull) s += ' NOT NULL'
         return s
       })
-      const cons = await q(
+      const cons = await q<{ conname: string, def: string }>(
         `select conname, pg_get_constraintdef(oid) as def from pg_constraint
          where conrelid = $1 and contype in ('p', 'u', 'c', 'x') order by contype = 'p' desc, conname`,
         [t.oid],
@@ -353,7 +411,7 @@ async function dumpPostgres(d, out, opts, job) {
       await out.write(`CREATE TABLE ${qi(t.schema, t.name)} (\n${lines.join(',\n')}\n);\n\n`)
     }
     for (const s of seqs.filter((s) => !s.identity && s.own_table && dumped.has(`${s.own_schema}.${s.own_table}`))) {
-      await out.write(`ALTER SEQUENCE ${qi(s.schema, s.name)} OWNED BY ${qi(s.own_schema, s.own_table)}.${d.quote(s.own_column)};\n`)
+      await out.write(`ALTER SEQUENCE ${qi(s.schema, s.name)} OWNED BY ${qi(s.own_schema!, s.own_table!)}.${d.quote(s.own_column!)};\n`)
     }
   }
 
@@ -376,7 +434,7 @@ async function dumpPostgres(d, out, opts, job) {
 
   if (opts.structure) {
     const oids = tables.map((t) => t.oid)
-    const idx = await q(
+    const idx = await q<{ def: string }>(
       `select pg_get_indexdef(i.indexrelid) as def from pg_index i
        where i.indrelid = any($1) and not exists (select 1 from pg_constraint c where c.conindid = i.indexrelid)
        order by i.indrelid, i.indexrelid`,
@@ -385,7 +443,7 @@ async function dumpPostgres(d, out, opts, job) {
     if (idx.length) await out.write('-- ' + tr('Índices') + '\n')
     for (const i of idx) await out.write(`${i.def};\n`)
 
-    const fks = await q(
+    const fks = await q<{ tbl: string, conname: string, def: string }>(
       `select c.conrelid::regclass::text as tbl, c.conname, pg_get_constraintdef(c.oid) as def
        from pg_constraint c where c.contype = 'f' and c.conrelid = any($1) order by c.conrelid, c.conname`,
       [oids],
@@ -394,24 +452,24 @@ async function dumpPostgres(d, out, opts, job) {
     for (const f of fks) await out.write(`ALTER TABLE ${f.tbl} ADD CONSTRAINT ${d.quote(f.conname)} ${f.def};\n`)
 
     if (full) {
-      const views = await q(
+      const views = await q<PgView>(
         `select c.oid, n.nspname as schema, c.relname as name, c.relkind as kind, pg_get_viewdef(c.oid, true) as def
          from pg_class c join pg_namespace n on n.oid = c.relnamespace
          where n.nspname = any($1) and c.relkind in ('v', 'm') and ${notFromExtension('pg_class', 'c.oid')} order by c.oid`,
         [schemas],
       )
-      const deps = await q(
+      const deps = await q<{ view: number, uses: number }>(
         `select distinct r.ev_class as view, dep.refobjid as uses from pg_depend dep
          join pg_rewrite r on r.oid = dep.objid
          where dep.classid = 'pg_rewrite'::regclass and dep.refobjid <> r.ev_class and r.ev_class = any($1)`,
         [views.map((v) => v.oid)],
       )
       const byOid = new Map(views.map((v) => [v.oid, v]))
-      const done = new Set()
-      const visit = async (v, path = new Set()) => {
+      const done = new Set<number>()
+      const visit = async (v: PgView, path = new Set<number>()): Promise<void> => {
         if (done.has(v.oid) || path.has(v.oid)) return
         path.add(v.oid)
-        for (const dep of deps.filter((x) => x.view === v.oid && byOid.has(x.uses))) await visit(byOid.get(dep.uses), path)
+        for (const dep of deps.filter((x) => x.view === v.oid && byOid.has(x.uses))) await visit(byOid.get(dep.uses)!, path)
         done.add(v.oid)
         const name = qi(v.schema, v.name)
         await out.write(v.kind === 'm'
@@ -421,7 +479,7 @@ async function dumpPostgres(d, out, opts, job) {
       for (const v of views) await visit(v)
     }
 
-    const triggers = await q(
+    const triggers = await q<{ def: string }>(
       `select pg_get_triggerdef(t.oid) as def from pg_trigger t
        where t.tgrelid = any($1) and not t.tgisinternal order by t.tgrelid, t.tgname`,
       [oids],
@@ -434,17 +492,18 @@ async function dumpPostgres(d, out, opts, job) {
 // --- entry point ---------------------------------------------------------------------------
 
 // opts: { file, gzip, structure, data, drop, tables: null|[names], schemas: [pg schemas] }
-async function backup(d, opts, job) {
+async function backup(d: Driver, opts: BackupOptions, job: Job): Promise<BackupResult> {
   const out = createWriter(opts.file, opts.gzip)
   try {
     if (d.dialect === 'postgres') {
       // Like pg_dump: an empty search_path makes every pg_get_*def() schema-qualify names.
-      await d.client.query("select pg_catalog.set_config('search_path', '', false)")
+      await (d as PgDriver).client.query("select pg_catalog.set_config('search_path', '', false)")
     }
     // A consistent snapshot, in each engine's own syntax.
     if (d.beginSnapshot) await d.beginSnapshot()
     else if (d.dialect === 'sqlite') d.db.exec('begin')
-    const run = { sqlite: dumpSqlite, mysql: dumpMysql, postgres: dumpPostgres }[d.dialect]
+    // Each dump function gets the driver of its own dialect.
+    const run = ({ sqlite: dumpSqlite, mysql: dumpMysql, postgres: dumpPostgres } as Record<string, DumpFn>)[d.dialect]
     await run(d, out, opts, job)
     await out.write(`\n-- ${tr('Fim do backup ({n} linha)|Fim do backup ({n} linhas)', { n: job.totalRows })}\n`)
     await out.close()
@@ -456,4 +515,4 @@ async function backup(d, opts, job) {
   return { file: opts.file, size, rows: job.totalRows, tables: job.tableCount }
 }
 
-module.exports = { backup, literal, createWriter, writeRows }
+export { backup, literal, createWriter, writeRows }

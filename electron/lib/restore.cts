@@ -3,12 +3,42 @@
 // The file is never loaded whole: StatementSplitter consumes chunks and emits
 // complete statements, tracking quotes, comments, PostgreSQL dollar quotes and
 // the mysql client's DELIMITER directive (used around routine bodies).
-const fs = require('node:fs')
-const zlib = require('node:zlib')
-const { t } = require('../../shared/i18n.mjs')
+import fs from 'node:fs'
+import zlib from 'node:zlib'
+import { t } from '../../shared/i18n.mts'
+import type { Driver } from '../drivers/types.cts'
+import type { Job } from './jobs.cts'
 
-class StatementSplitter {
-  constructor(dialect) {
+/** A complete statement, or a client directive (psql meta-command, DELIMITER) to skip. */
+export type SplitStatement = { text: string; meta?: undefined } | { meta: string; text?: undefined }
+
+export interface RestoreOptions {
+  file: string
+  transaction?: boolean
+  stopOnError?: boolean
+}
+
+export interface RestoreError {
+  message: string
+  sql: string
+}
+
+export interface RestoreResult {
+  statements: number
+  errors: RestoreError[]
+  skipped: number
+}
+
+export class StatementSplitter {
+  declare dialect: string
+  declare buf: string
+  declare pos: number
+  declare state: string | null
+  declare esc: boolean
+  declare delimiter: string
+  declare atStart: boolean
+
+  constructor(dialect: string) {
     this.dialect = dialect
     this.buf = '' // text of the statement still being read
     this.pos = 0 // scan position inside buf
@@ -20,10 +50,10 @@ class StatementSplitter {
 
   // Feed text, get back the statements it completes. Iterative and index based:
   // a 1 MB chunk of small INSERTs must not recurse or copy per statement.
-  push(text) {
+  push(text: string): SplitStatement[] {
     const b = this.buf + text
     const mysql = this.dialect === 'mysql'
-    const out = []
+    const out: SplitStatement[] = []
     let start = 0
     let i = this.pos
     scan: while (i < b.length) {
@@ -111,7 +141,7 @@ class StatementSplitter {
   }
 
   // Whatever is left once the input ends.
-  end() {
+  end(): SplitStatement[] {
     const text = this.buf.trim()
     this.buf = ''
     this.pos = 0
@@ -121,7 +151,7 @@ class StatementSplitter {
   }
 }
 
-function onlyComments(text, mysql) {
+function onlyComments(text: string, mysql: boolean): boolean {
   if (mysql && text.includes('/*!')) return false
   const stripped = text
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -131,14 +161,14 @@ function onlyComments(text, mysql) {
 }
 
 // opts: { file, transaction, stopOnError }
-async function restore(d, opts, job) {
+export async function restore(d: Driver, opts: RestoreOptions, job: Job): Promise<RestoreResult> {
   const { size } = await fs.promises.stat(opts.file)
   const raw = fs.createReadStream(opts.file, { highWaterMark: 1 << 20 })
   const gz = opts.file.endsWith('.gz')
   const input = gz ? raw.pipe(zlib.createGunzip()) : raw
   input.setEncoding('utf8')
   const splitter = new StatementSplitter(d.dialect)
-  const errors = []
+  const errors: RestoreError[] = []
   let statements = 0
   let skipped = 0
   let inTx = false
@@ -149,20 +179,20 @@ async function restore(d, opts, job) {
     inTx = true
   }
 
-  const runOne = async (st) => {
+  const runOne = async (st: SplitStatement) => {
     if (st.meta) {
       skipped++
       return
     }
-    if (/^copy\s[\s\S]*\sfrom\s+stdin/i.test(st.text)) {
+    if (/^copy\s[\s\S]*\sfrom\s+stdin/i.test(st.text!)) {
       throw new Error(t('Este arquivo usa COPY ... FROM stdin (formato do pg_dump). Gere o dump com --inserts ou use o backup do Graphite.'))
     }
     job.check()
     try {
-      await d.execute(st.text)
+      await d.execute(st.text!)
       statements++
     } catch (e) {
-      const err = { message: e.message, sql: st.text.length > 400 ? st.text.slice(0, 400) + '…' : st.text }
+      const err = { message: e.message, sql: st.text!.length > 400 ? st.text!.slice(0, 400) + '…' : st.text! }
       if (opts.stopOnError || inTx) throw Object.assign(new Error(e.message), { detail: err })
       if (errors.length < 200) errors.push(err)
     }
@@ -189,5 +219,3 @@ async function restore(d, opts, job) {
   }
   return { statements, errors, skipped }
 }
-
-module.exports = { restore, StatementSplitter }

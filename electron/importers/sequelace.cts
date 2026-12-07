@@ -1,17 +1,20 @@
 // Sequel Ace (and Sequel Pro before it): Favorites.plist, a tree of groups
 // and favorites. Passwords are in the macOS keychain and stay there.
-const path = require("node:path");
-const { HOME, makeConn, t } = require("./common.cjs");
-const { readPlist } = require("./plist.cjs");
+import path from "node:path";
+import { HOME, makeConn, t } from "./common.cts";
+import { readPlist } from "./plist.cts";
+import type { Importer } from "./common.cts";
 
-function walk(node, folder, out) {
+type Favorite = Record<string, any>; // a node of Favorites.plist
+
+function walk(node: Favorite | undefined, folder: string, out: Favorite[]): void {
   for (const c of node?.Children || []) {
     if (Array.isArray(c.Children)) walk(c, [folder, c.Name || c.name].filter(Boolean).join(" / "), out);
     else out.push({ ...c, folder });
   }
 }
 
-module.exports = {
+export default {
   id: "sequelace",
   label: "Sequel Ace",
   formats: ["Sequel Ace / Sequel Pro (Favorites.plist)"],
@@ -24,7 +27,7 @@ module.exports = {
     const doc = await readPlist(file);
     const root = doc?.["Favorites Root"];
     if (!root) throw new Error(t("Este arquivo não parece ser do Sequel Ace."));
-    const favs = [];
+    const favs: Favorite[] = [];
     walk(root, "", favs);
     const connections = favs.map((f) => {
       const type = Number(f.type ?? 0); // 0 TCP, 1 socket, 2 SSH
@@ -45,4 +48,4 @@ module.exports = {
     });
     return { connections, queries: [] };
   },
-};
+} satisfies Importer;

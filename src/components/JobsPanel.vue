@@ -1,22 +1,23 @@
-<script setup>
+<script setup lang="ts">
 // Progress cards for backup / restore / export, bottom-left above the statusbar.
 import { ref } from 'vue'
 import { bridge } from '../lib/api'
 import { store, cancelJob, dismissJob, formatBytes } from '../lib/store'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
+import type { JobInfo } from '../../shared/bridge.mts'
 
-const open = ref({}) // job id -> show error details
+const open = ref<Record<string, boolean>>({}) // job id -> show error details
 
-const ICON = { backup: 'archive', restore: 'upload', export: 'export', import: 'import', transfer: 'transfer', mock: 'wand', compare: 'compare' }
+const ICON: Record<string, string> = { backup: 'archive', restore: 'upload', export: 'export', import: 'import', transfer: 'transfer', mock: 'wand', compare: 'compare' }
 
-function fraction(j) {
+function fraction(j: JobInfo) {
   if (j.state !== 'running') return 1
   if (!j.total) return null // unknown: indeterminate bar
   return Math.min(0.99, j.done / j.total)
 }
 
-function line(j) {
+function line(j: JobInfo): string {
   if (j.state === 'error') return j.error
   if (j.state === 'cancelled') return t('Cancelado')
   if (j.state === 'done') {
@@ -24,7 +25,7 @@ function line(j) {
     if (j.kind === 'restore') return `${t('{n} instrução executada|{n} instruções executadas', { n: r.statements })}${r.errors.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`
     if (j.kind === 'backup') return `${t('{n} linha|{n} linhas', { n: r.rows })} · ${formatBytes(r.size)}`
     if (j.kind === 'import') return `${t('{n} linha|{n} linhas', { n: r.rows })}${r.errors?.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`
-    if (j.kind === 'transfer') return t('{n} linha|{n} linhas', { n: r.tables.reduce((a, x) => a + x.rows, 0) })
+    if (j.kind === 'transfer') return t('{n} linha|{n} linhas', { n: r.tables.reduce((a: number, x: { rows: number }) => a + x.rows, 0) })
     if (j.kind === 'compare') return t('{n} diferença|{n} diferenças', { n: r.different + r.onlyInSource + r.onlyInTarget })
     if (!r.files) return t('{n} linha|{n} linhas', { n: r.rows })
     return `${t('{n} linha|{n} linhas', { n: r.rows })} · ${t('{n} arquivo|{n} arquivos', { n: r.files.length })}`
@@ -34,7 +35,7 @@ function line(j) {
   return `${progress}${j.table || t('preparando…')} · ${t('{n} linha|{n} linhas', { n: j.rows })}`
 }
 
-const elapsed = (j) => {
+const elapsed = (j: JobInfo) => {
   const s = Math.round(((j.finishedAt || Date.now()) - j.startedAt) / 1000)
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
 }

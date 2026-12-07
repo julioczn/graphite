@@ -1,29 +1,32 @@
 // VS Code's SQLTools extension ("sqltools.connections") and Azure Data Studio
 // ("datasource.connections"), both in the editor's user settings.json. Also
 // VS Code forks that share the format (Insiders, VSCodium, Cursor, Windsurf).
-const path = require("node:path");
-const { APPDATA, readText, parseJsonc, makeConn, fromUrl, t } = require("./common.cjs");
+import path from "node:path";
+import { APPDATA, readText, parseJsonc, makeConn, fromUrl, t } from "./common.cts";
+import type { ImportedConnection, Importer, SshFields } from "./common.cts";
+
+type Json = Record<string, any>; // a connection from settings.json, read loosely
 
 const EDITORS = ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "azuredatastudio"];
 
-const SQLTOOLS = {
+const SQLTOOLS: Record<string, string | null> = {
   postgresql: "postgres", pg: "postgres", mysql: "mysql", mariadb: "mariadb", sqlite: "sqlite", mssql: "sqlserver",
   oracledb: "oracle", oracle: "oracle", cassandra: "cassandra", snowflake: "snowflake", clickhouse: "clickhouse",
   cockroachdb: "cockroachdb", redshift: "redshift", awsredshift: "redshift", tidb: "tidb", saphana: null, trino: "trino", duckdb: "duckdb", libsql: "libsql", firebird: "firebird",
 };
-const ADS = { mssql: "sqlserver", "mssql-cms": "sqlserver", pgsql: "postgres", mysql: "mysql" };
+const ADS: Record<string, string> = { mssql: "sqlserver", "mssql-cms": "sqlserver", pgsql: "postgres", mysql: "mysql" };
 
-function sqltools(c) {
+function sqltools(c: Json): ImportedConnection {
   const driver = String(c.driver || "").toLowerCase().replace(/\s+/g, "");
   const type = SQLTOOLS[driver];
   const o = c.sshOptions || {};
-  const ssh = c.ssh === "Enabled" ? (o.host ? { host: o.host, port: o.port, user: o.username, auth: o.privateKeyPath ? "key" : "password", keyFile: o.privateKeyPath, secret: o.privateKeyPath ? o.passphrase : o.password } : true) : false;
+  const ssh: SshFields | boolean = c.ssh === "Enabled" ? (o.host ? { host: o.host, port: o.port, user: o.username, auth: o.privateKeyPath ? "key" : "password", keyFile: o.privateKeyPath, secret: o.privateKeyPath ? o.passphrase : o.password } : true) : false;
   if (c.connectString) {
     const conn = fromUrl(c.name, c.connectString, { user: c.username, folder: c.group || "", ssh });
     if (type && conn.config && conn.type !== type) return makeConn({ ...conn.config, name: c.name, type, folder: c.group || "", ssh, password: conn.password, notes: conn.notes });
     return conn;
   }
-  const notes = [];
+  const notes: string[] = [];
   const ssl = c.pgOptions?.ssl || c.mysqlOptions?.ssl || c.mssqlOptions?.encrypt;
   return makeConn({
     name: c.name, type, engineLabel: c.driver, folder: c.group || "",
@@ -39,10 +42,10 @@ function sqltools(c) {
   });
 }
 
-function ads(c, groups) {
+function ads(c: Json, groups: Map<unknown, string>): ImportedConnection {
   const o = c.options || {};
   const type = ADS[String(c.providerName || "").toLowerCase()];
-  const notes = [];
+  const notes: string[] = [];
   if (o.authenticationType && !/sqllogin|sql_login|^$/i.test(o.authenticationType)) notes.push(t("Usa autenticação {mode}; o Graphite conecta com usuário e senha.", { mode: o.authenticationType }));
   // SQL Server: server "host,port"; PostgreSQL / MySQL: host, port, dbname, sslmode
   const [host, port] = String(o.host || o.server || "").split(/[,:](?=\d+$)/);
@@ -60,7 +63,7 @@ function ads(c, groups) {
   });
 }
 
-module.exports = {
+export default {
   id: "vscode",
   label: "VS Code / Azure Data Studio",
   formats: ["VS Code SQLTools / Azure Data Studio (settings.json)"],
@@ -68,8 +71,8 @@ module.exports = {
   match: (file, head, text) => /"sqltools\.connections"|"datasource\.connections"/.test(text),
   async read(file) {
     const s = parseJsonc(await readText(file)) || {};
-    const groups = new Map((s["datasource.connectionGroups"] || []).map((g) => [g.id, g.name === "ROOT" ? "" : g.name]));
-    const connections = [...(s["sqltools.connections"] || []).map(sqltools), ...(s["datasource.connections"] || []).map((c) => ads(c, groups))];
+    const groups = new Map<unknown, string>((s["datasource.connectionGroups"] || []).map((g: Json) => [g.id, g.name === "ROOT" ? "" : g.name]));
+    const connections: ImportedConnection[] = [...(s["sqltools.connections"] || []).map(sqltools), ...(s["datasource.connections"] || []).map((c: Json) => ads(c, groups))];
     if (!connections.length && !("sqltools.connections" in s) && !("datasource.connections" in s)) throw new Error(t("Nenhuma conexão do SQLTools ou do Azure Data Studio neste arquivo."));
     // ".../<Editor>/User/settings.json" names the editor; a loose file is named by its content
     const editor = path.basename(path.dirname(file)) === "User" ? path.basename(path.dirname(path.dirname(file))) : null;
@@ -78,4 +81,4 @@ module.exports = {
         : editor && editor !== "Code" ? `${editor} (SQLTools)` : "VS Code (SQLTools)";
     return { connections, queries: [], label };
   },
-};
+} satisfies Importer;

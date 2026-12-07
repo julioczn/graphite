@@ -5,14 +5,45 @@
 //
 //   open(file, opts) -> { format, fields, sheets?, delimiter?, size, rows(): AsyncIterator<{ rows, bytes }> }
 //   opts: { format?, delimiter?, header = true, sheet?, encoding = 'utf8' }
-const fs = require('node:fs')
-const path = require('node:path')
-const zlib = require('node:zlib')
-const { t } = require('../../shared/i18n.mjs')
+import fs from 'node:fs'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { t } from '../../shared/i18n.mts'
+
+export interface OpenOptions {
+  format?: string
+  delimiter?: string
+  header?: boolean
+  sheet?: string
+  encoding?: BufferEncoding
+}
+
+/** Rows read so far and how far into the file that is. */
+export interface RowBatch {
+  rows: unknown[][]
+  bytes: number
+}
+
+export interface DataFile {
+  format: string
+  fields: string[]
+  delimiter?: string
+  sheets?: (string | null)[]
+  sheet?: string | null
+  size: number
+  rows(): AsyncGenerator<RowBatch>
+}
+
+export interface CsvParser {
+  push(chunk: string): void
+  end(): void
+}
+
+type DateKind = 'date' | 'time' | 'datetime'
 
 const BATCH = 1000
 
-function formatOf(file, wanted) {
+function formatOf(file: string, wanted: string | undefined): string {
   if (wanted && wanted !== 'auto') return wanted
   const ext = path.extname(file).toLowerCase()
   if (ext === '.xlsx' || ext === '.xlsm') return 'xlsx'
@@ -25,7 +56,7 @@ function formatOf(file, wanted) {
 
 // --- CSV ------------------------------------------------------------------------------
 // The delimiter that splits the first lines into the same, largest number of fields.
-function sniffDelimiter(text) {
+function sniffDelimiter(text: string): string {
   const lines = text.split(/\r?\n/).filter((l) => l.trim()).slice(0, 10)
   let best = ','
   let bestScore = 0
@@ -38,8 +69,8 @@ function sniffDelimiter(text) {
   }
   return best
 }
-const splitLine = (line, d) => {
-  const out = []
+const splitLine = (line: string, d: string) => {
+  const out: string[] = []
   const p = csvParser(d, (row) => out.push(...row))
   p.push(line + '\n')
   p.end()
@@ -47,9 +78,9 @@ const splitLine = (line, d) => {
 }
 
 // Incremental RFC 4180 parser: push() text chunks, rows come out through onRow.
-function csvParser(delim, onRow) {
+function csvParser(delim: string, onRow: (row: string[]) => void): CsvParser {
   let field = ''
-  let row = []
+  let row: string[] = []
   let quoted = false // inside quotes
   let wasQuoted = false
   let pendingQuote = false // saw a quote inside quotes: closing or escaped ""
@@ -102,12 +133,12 @@ function csvParser(delim, onRow) {
   }
 }
 
-async function openCsv(file, { delimiter, header = true, encoding = 'utf8' }, tab) {
+async function openCsv(file: string, { delimiter, header = true, encoding = 'utf8' }: OpenOptions, tab: boolean): Promise<DataFile> {
   const size = fs.statSync(file).size
   const head = await readHead(file, 64 * 1024, encoding)
   const delim = tab ? '\t' : delimiter && delimiter !== 'auto' ? delimiter : sniffDelimiter(head)
   // The header: the first record of the file.
-  const first = []
+  const first: string[][] = []
   const p = csvParser(delim, (r) => first.length < 1 && first.push(r))
   p.push(head)
   p.end()
@@ -120,7 +151,7 @@ async function openCsv(file, { delimiter, header = true, encoding = 'utf8' }, ta
     size,
     async *rows() {
       const stream = fs.createReadStream(file, { encoding, highWaterMark: 256 * 1024 })
-      let out = []
+      let out: string[][] = []
       let skip = header
       let start = true
       const parser = csvParser(delim, (r) => {
@@ -145,7 +176,7 @@ async function openCsv(file, { delimiter, header = true, encoding = 'utf8' }, ta
   }
 }
 
-async function readHead(file, n, encoding = 'utf8') {
+async function readHead(file: string, n: number, encoding: BufferEncoding = 'utf8'): Promise<string> {
   const fd = await fs.promises.open(file, 'r')
   try {
     const buf = Buffer.alloc(n)
@@ -160,22 +191,22 @@ async function readHead(file, n, encoding = 'utf8') {
 }
 
 // --- JSON / JSON Lines ---------------------------------------------------------------
-const cellOf = (v) => (v === undefined ? null : v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
+const cellOf = (v: unknown) => (v === undefined ? null : v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
 
-function fieldsOf(objs) {
-  const seen = new Set()
+function fieldsOf(objs: unknown[]): string[] {
+  const seen = new Set<string>()
   for (const o of objs) if (o && typeof o === 'object' && !Array.isArray(o)) for (const k of Object.keys(o)) seen.add(k)
   return [...seen]
 }
 
-async function openJson(file) {
+async function openJson(file: string): Promise<DataFile> {
   const size = fs.statSync(file).size
-  let doc = JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, ''))
+  let doc: unknown = JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, ''))
   // { "data": [...] } and similar wrappers: the first array property.
   if (!Array.isArray(doc) && doc && typeof doc === 'object') doc = Object.values(doc).find(Array.isArray) || [doc]
   if (!Array.isArray(doc)) throw new Error(t('O JSON precisa ser uma lista de objetos'))
   const arrays = Array.isArray(doc[0])
-  const fields = arrays ? doc[0].map((_, i) => `col${i + 1}`) : fieldsOf(doc.slice(0, 1000))
+  const fields: string[] = arrays ? doc[0].map((_: unknown, i: number) => `col${i + 1}`) : fieldsOf(doc.slice(0, 1000))
   return {
     format: 'json',
     fields,
@@ -189,7 +220,7 @@ async function openJson(file) {
   }
 }
 
-async function openJsonl(file) {
+async function openJsonl(file: string): Promise<DataFile> {
   const size = fs.statSync(file).size
   const head = await readHead(file, 256 * 1024)
   const sample = head.split('\n').filter((l) => l.trim()).slice(0, 500).map((l) => JSON.parse(l))
@@ -201,15 +232,15 @@ async function openJsonl(file) {
     async *rows() {
       const stream = fs.createReadStream(file, { encoding: 'utf8', highWaterMark: 256 * 1024 })
       let rest = ''
-      let out = []
+      let out: unknown[][] = []
       let line = 0
       for await (const chunk of stream) {
         const parts = (rest + chunk).split('\n')
-        rest = parts.pop()
+        rest = parts.pop()!
         for (const l of parts) {
           line++
           if (!l.trim()) continue
-          let o
+          let o: any
           try {
             o = JSON.parse(l)
           } catch (e) {
@@ -230,7 +261,7 @@ async function openJsonl(file) {
 
 // --- XLSX -----------------------------------------------------------------------------
 // A .xlsx is a zip of XML parts; read the central directory and inflate entries.
-function unzip(buf) {
+function unzip(buf: Buffer): (name: string) => string | null {
   let eocd = -1
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -241,7 +272,7 @@ function unzip(buf) {
   if (eocd < 0) throw new Error(t('Arquivo .xlsx inválido'))
   const count = buf.readUInt16LE(eocd + 10)
   let p = buf.readUInt32LE(eocd + 16)
-  const entries = new Map()
+  const entries = new Map<string, { method: number, csize: number, local: number }>()
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) break
     const method = buf.readUInt16LE(p + 10)
@@ -263,26 +294,26 @@ function unzip(buf) {
   }
 }
 
-const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
-const xmlText = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENT[e] ?? m))
-const attr = (tag, name) => {
+const ENT: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+const xmlText = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENT[e] ?? m))
+const attr = (tag: string, name: string) => {
   const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)
   return m ? xmlText(m[1]) : null
 }
-const colIndex = (ref) => {
+const colIndex = (ref: string) => {
   let n = 0
-  for (const ch of /^[A-Z]+/.exec(ref)[0]) n = n * 26 + (ch.charCodeAt(0) - 64)
+  for (const ch of /^[A-Z]+/.exec(ref)![0]) n = n * 26 + (ch.charCodeAt(0) - 64)
   return n - 1
 }
 
 const BUILTIN_DATES = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 30, 36, 45, 46, 47, 50, 57])
-function dateStyles(read) {
+function dateStyles(read: (name: string) => string | null): (DateKind | null)[] {
   const xml = read('xl/styles.xml')
   if (!xml) return []
-  const custom = new Map()
+  const custom = new Map<number, string>()
   for (const m of xml.matchAll(/<numFmt\b[^>]*>/g)) custom.set(Number(attr(m[0], 'numFmtId')), attr(m[0], 'formatCode') || '')
   const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(xml)?.[1] || ''
-  return [...xfs.matchAll(/<xf\b[^>]*\/?>/g)].map((m) => {
+  return [...xfs.matchAll(/<xf\b[^>]*\/?>/g)].map((m): DateKind | null => {
     const id = Number(attr(m[0], 'numFmtId') || 0)
     if (BUILTIN_DATES.has(id)) return id === 18 || id === 19 || id === 20 || id === 21 || id === 45 || id === 46 || id === 47 ? 'time' : id === 22 ? 'datetime' : 'date'
     const code = (custom.get(id) || '').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')
@@ -292,7 +323,7 @@ function dateStyles(read) {
 }
 
 // Excel serial date → ISO text (1900 system, with its 1900-02-29 bug).
-function excelDate(serial, kind) {
+function excelDate(serial: number, kind: string): string {
   const ms = Math.round((serial - 25569) * 86400000)
   const iso = new Date(ms).toISOString()
   if (kind === 'date') return iso.slice(0, 10)
@@ -300,7 +331,7 @@ function excelDate(serial, kind) {
   return iso.slice(0, 19).replace('T', ' ')
 }
 
-function openXlsx(file, { sheet, header = true }) {
+function openXlsx(file: string, { sheet, header = true }: OpenOptions): DataFile {
   const size = fs.statSync(file).size
   const read = unzip(fs.readFileSync(file))
   const wb = read('xl/workbook.xml') || ''
@@ -312,15 +343,15 @@ function openXlsx(file, { sheet, header = true }) {
   })
   if (!sheets.length) throw new Error(t('A planilha não tem abas'))
   const chosen = sheets.find((s) => s.name === sheet) || sheets[0]
-  const shared = []
+  const shared: string[] = []
   const ss = read('xl/sharedStrings.xml') || ''
   for (const m of ss.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(xmlText([...m[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((x) => x[1]).join('')))
   const styles = dateStyles(read)
   const xml = read(chosen.path) || ''
 
-  const all = []
+  const all: unknown[][] = []
   for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>|<row\b[^>]*\/>/g)) {
-    const row = []
+    const row: unknown[] = []
     for (const c of (r[1] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const tag = `<c ${c[1]}>`
       const ref = attr(tag, 'r')
@@ -328,7 +359,7 @@ function openXlsx(file, { sheet, header = true }) {
       const style = Number(attr(tag, 's') || 0)
       const inner = c[2] || ''
       const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1]
-      let value = null
+      let value: string | number | boolean | null = null
       if (type === 's') value = v !== undefined ? shared[Number(v)] ?? null : null
       else if (type === 'inlineStr') value = xmlText([...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((x) => x[1]).join(''))
       else if (type === 'str' || type === 'e') value = v !== undefined ? xmlText(v) : null
@@ -344,7 +375,7 @@ function openXlsx(file, { sheet, header = true }) {
     else all.push(row)
   }
   const rows = Array.from(all, (r) => (r ? Array.from(r, (v) => (v === undefined ? null : v)) : []))
-  while (rows.length && rows.at(-1).every((v) => v === null || v === '')) rows.pop()
+  while (rows.length && rows.at(-1)!.every((v) => v === null || v === '')) rows.pop()
   const width = Math.max(0, ...rows.map((r) => r.length))
   const head = header ? rows.shift() || [] : []
   const fields = Array.from({ length: width }, (_, i) => (header && head[i] != null && String(head[i]).trim() ? String(head[i]).trim() : `col${i + 1}`))
@@ -363,7 +394,7 @@ function openXlsx(file, { sheet, header = true }) {
   }
 }
 
-async function open(file, opts = {}) {
+async function open(file: string, opts: OpenOptions = {}): Promise<DataFile> {
   const format = formatOf(file, opts.format)
   if (format === 'xlsx') return openXlsx(file, opts)
   if (format === 'json') return openJson(file)
@@ -372,9 +403,9 @@ async function open(file, opts = {}) {
 }
 
 // First rows of a file for the import dialog.
-async function preview(file, opts = {}, limit = 50) {
+async function preview(file: string, opts: OpenOptions = {}, limit = 50) {
   const src = await open(file, opts)
-  const rows = []
+  const rows: unknown[][] = []
   for await (const b of src.rows()) {
     rows.push(...b.rows.slice(0, limit - rows.length))
     if (rows.length >= limit) break
@@ -382,4 +413,4 @@ async function preview(file, opts = {}, limit = 50) {
   return { format: src.format, delimiter: src.delimiter, sheets: src.sheets, sheet: src.sheet, fields: src.fields, rows, size: src.size }
 }
 
-module.exports = { open, preview, csvParser, sniffDelimiter, excelDate }
+export { open, preview, csvParser, sniffDelimiter, excelDate }

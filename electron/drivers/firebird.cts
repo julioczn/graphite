@@ -8,17 +8,57 @@
 // - Dates come back as the stored wall-clock text; scaled numerics wider than
 //   a double are read as exact text where Graphite writes the query.
 // - AI reads run in a READ ONLY transaction, which Firebird enforces.
-const Firebird = require('node-firebird')
-const { normaliseRows, erFrom, commandOf } = require('../lib/sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import * as Firebird from 'node-firebird'
+import type { Database, FieldMetadata, Transaction } from 'node-firebird'
+import { normaliseRows, erFrom, commandOf, type ErColumnRow, type ErForeignKey, type ErFromModel } from '../lib/sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { TxSql } from '../lib/session.cts'
+import type { Driver, DriverConfig, ExecOptions, ExecResult, StreamOptions, RowsResult, SchemaInfo, TableInfo, ColumnInfo, IndexInfo, SchemaMap } from './types.cts'
 
-const cb = (fn) => new Promise((res, rej) => fn((e, r) => (e ? rej(e) : res(r))))
-const pad = (n, w = 2) => String(n).padStart(w, '0')
+/** A statement's result with withMeta: array rows (SELECT) plus column metadata. */
+interface FbResult {
+  rows?: unknown[][]
+  fields: FieldMetadata[]
+  affectedRows: number
+}
+
+/** RDB$FIELDS columns typeName() reads (aliases come back in upper case). */
+interface FbFieldType {
+  FIELD_TYPE: number
+  FIELD_SUB_TYPE: number | null
+  FIELD_LENGTH: number | null
+  CHAR_LEN: number | null
+  FIELD_PRECISION: number | null
+  FIELD_SCALE: number | null
+}
+
+/** A row of listColumns()'s catalog query. */
+interface FbColumnRow extends FbFieldType {
+  NAME: string
+  NOT_NULL: number | null
+  DOMAIN_NOT_NULL: number | null
+  DFLT: string | null
+  IDENTITY_TYPE: number | null
+  COMPUTED: number
+}
+
+/** What utility.cts passes to pageSql() when browsing a table. */
+interface PageQuery {
+  cols?: string
+  from: string
+  filter: string
+  order: string
+  limit: number
+  offset: number
+}
+
+const cb = <T,>(fn: (done: (e: any, r?: T) => void) => void) => new Promise<T>((res, rej) => fn((e, r) => (e ? rej(e) : res(r as T))))
+const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 
 // SQL type codes (XSQLVAR) of date/time columns.
 const SQL_DATE = 570
 const SQL_TIME = 560
-function cell(v, type) {
+function cell(v: unknown, type?: number): unknown {
   if (!(v instanceof Date)) return v
   const date = `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`
   const ms = v.getMilliseconds()
@@ -29,7 +69,7 @@ function cell(v, type) {
 }
 
 // RDB$FIELDS → a readable type name.
-function typeName(f) {
+function typeName(f: FbFieldType): string {
   const len = f.CHAR_LEN ?? f.FIELD_LENGTH
   const scale = -(f.FIELD_SCALE || 0)
   if ([7, 8, 16, 26].includes(f.FIELD_TYPE) && (f.FIELD_SUB_TYPE === 1 || f.FIELD_SUB_TYPE === 2 || scale)) {
@@ -41,33 +81,39 @@ function typeName(f) {
     23: 'BOOLEAN', 24: 'DECFLOAT(16)', 25: 'DECFLOAT(34)',
     14: `CHAR(${len})`, 37: `VARCHAR(${len})`,
     261: f.FIELD_SUB_TYPE === 1 ? 'BLOB SUB_TYPE TEXT' : 'BLOB',
-  })[f.FIELD_TYPE] || `TYPE ${f.FIELD_TYPE}`
+  } as Record<number, string>)[f.FIELD_TYPE] || `TYPE ${f.FIELD_TYPE}`
 }
 
-class FirebirdDriver {
-  constructor(config) {
+class FirebirdDriver implements Driver {
+  declare config: DriverConfig
+  declare dialect: string
+  declare tx: Transaction | null
+  declare txSql: Partial<TxSql>
+  declare db: Database | null
+
+  constructor(config: DriverConfig) {
     this.config = config
     this.dialect = 'firebird'
     this.tx = null // open transaction (manual mode, atomic work, AI reads)
-    this.txSql = { begin: null, release: (n) => `release savepoint ${n} only` }
+    this.txSql = { begin: null, release: (n: string) => `release savepoint ${n} only` }
   }
 
-  quote(id) {
+  quote(id: string): string {
     return `"${String(id).replace(/"/g, '""')}"`
   }
 
-  placeholder() {
+  placeholder(): string {
     return '?'
   }
 
-  qualified(table) {
+  qualified(table: string): string {
     return this.quote(table)
   }
 
-  async connect() {
+  async connect(): Promise<void> {
     const c = this.config
     if (!c.database) throw new Error(t('Informe o caminho ou alias do banco Firebird'))
-    this.db = await cb((done) => Firebird.attach({
+    this.db = await cb<Database>((done) => Firebird.attach({
       host: c.host || 'localhost',
       port: Number(c.port) || 3050,
       database: c.database,
@@ -79,26 +125,27 @@ class FirebirdDriver {
     }, done))
   }
 
-  async disconnect() {
-    if (this.tx) await cb((d) => this.tx.rollback(d)).catch(() => {})
+  async disconnect(): Promise<void> {
+    if (this.tx) await cb((d) => this.tx!.rollback(d)).catch(() => {})
     this.tx = null
     await cb((d) => this.db?.detach(d)).catch(() => {})
     this.db = null
   }
 
   // A statement on the open transaction, or in its own (auto-commit).
-  async run(sql, params = []) {
+  async run(sql: string, params: unknown[] = []): Promise<FbResult> {
     const text = sql.trim().replace(/[\s;]+$/, '')
     const cmd = commandOf(text)
     if (this.tx && (cmd === 'COMMIT' || (cmd === 'ROLLBACK' && !/\bto\b/i.test(text)))) {
-      await cb((d) => this.tx[cmd === 'COMMIT' ? 'commit' : 'rollback'](d))
+      await cb((d) => this.tx![cmd === 'COMMIT' ? 'commit' : 'rollback'](d))
       this.tx = null
       return { rows: [], fields: [], affectedRows: 0 }
     }
-    if (this.tx) return this.tx.executeAsync(text, params, { withMeta: true })
-    const tx = await this.db.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+    // executeAsync answers array rows: QueryResult<unknown[]> narrowed to FbResult.
+    if (this.tx) return this.tx.executeAsync<unknown[]>(text, params, { withMeta: true }) as Promise<FbResult>
+    const tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
     try {
-      const r = await tx.executeAsync(text, params, { withMeta: true })
+      const r = await tx.executeAsync<unknown[]>(text, params, { withMeta: true }) as FbResult
       await cb((d) => tx.commit(d))
       return r
     } catch (e) {
@@ -107,33 +154,34 @@ class FirebirdDriver {
     }
   }
 
-  async execute(text, params = [], opts = {}) {
+  async execute(text: string, params: unknown[] = [], opts: ExecOptions = {}): Promise<ExecResult> {
     const r = await this.run(text, params)
     if (r.fields?.length) {
-      const fields = r.fields.map((f) => f.alias || f.field)
+      const fields = r.fields.map((f) => f.alias || f.field!)
       const rows = (r.rows || []).map((row) => row.map((v, i) => cell(v, r.fields[i].type)))
       if (opts.raw) return { fields, rows }
-      const binary = new Set()
+      const binary = new Set<number>()
       const out = normaliseRows(rows, fields, binary)
       return opts.origins ? { fields, rows: out, origins: fields.map(() => null), binary: [...binary] } : { fields, rows: out }
     }
     return { affected: Number(r.affectedRows ?? 0) }
   }
 
-  async query(sql, params = []) {
+  // Rows as objects (upper-case keys, CHAR padding trimmed); T: the row shape the caller expects.
+  async query<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
     const r = await this.execute(sql, params, { raw: true })
-    return (r.rows || []).map((row) => Object.fromEntries(r.fields.map((f, i) => [f, typeof row[i] === 'string' ? row[i].trimEnd() : row[i]])))
+    return ((r.rows || []) as unknown[][]).map((row) => Object.fromEntries((r.fields as string[]).map((f, i) => [f, typeof row[i] === 'string' ? (row[i] as string).trimEnd() : row[i]])) as T)
   }
 
   // Rows with backpressure through node-firebird's queryStream.
-  async *stream(sql, { batch = 1000, raw } = {}) {
+  async *stream(sql: string, { batch = 1000, raw }: StreamOptions = {}): AsyncGenerator<RowsResult> {
     const own = !this.tx
-    const tx = this.tx || (await this.db.transactionAsync(Firebird.ISOLATION_READ_COMMITTED))
+    const tx = this.tx || (await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED))
     const st = tx.queryStream(sql.trim().replace(/[\s;]+$/, ''), [], { asObject: true })
-    let fields = null
-    let rows = []
+    let fields: string[] | null = null
+    let rows: unknown[][] = []
     try {
-      for await (const row of st) {
+      for await (const row of st as AsyncIterable<Record<string, unknown>>) {
         fields ||= Object.keys(row)
         rows.push(fields.map((f) => cell(row[f])))
         if (rows.length >= batch) {
@@ -149,23 +197,23 @@ class FirebirdDriver {
     }
   }
 
-  pageSql({ cols = '*', from, filter, order, limit, offset }) {
+  pageSql({ cols = '*', from, filter, order, limit, offset }: PageQuery): string {
     return `select ${cols} from ${from}${filter}${order} offset ${offset} rows fetch next ${limit} rows only`
   }
 
-  async beginTx() {
-    if (!this.tx) this.tx = await this.db.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+  async beginTx(): Promise<void> {
+    if (!this.tx) this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
   }
 
-  async transaction(fn) {
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.tx) return fn()
-    this.tx = await this.db.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
+    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED)
     try {
       const out = await fn()
-      await cb((d) => this.tx.commit(d))
+      await cb((d) => this.tx!.commit(d))
       return out
     } catch (e) {
-      await cb((d) => this.tx.rollback(d)).catch(() => {})
+      await cb((d) => this.tx!.rollback(d)).catch(() => {})
       throw e
     } finally {
       this.tx = null
@@ -173,24 +221,24 @@ class FirebirdDriver {
   }
 
   // AI reads: a READ ONLY transaction (enforced by Firebird), always rolled back.
-  async readOnly(fn) {
+  async readOnly<T>(fn: () => Promise<T>): Promise<T> {
     if (this.tx) throw new Error('read-only guard inside an open transaction')
-    this.tx = await this.db.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY)
+    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY)
     try {
       return await fn()
     } finally {
-      await cb((d) => this.tx.rollback(d)).catch(() => {})
+      await cb((d) => this.tx!.rollback(d)).catch(() => {})
       this.tx = null
     }
   }
 
-  async beginSnapshot() {
-    this.tx = await this.db.transactionAsync(Firebird.ISOLATION_REPEATABLE_READ)
+  async beginSnapshot(): Promise<void> {
+    this.tx = await this.db!.transactionAsync(Firebird.ISOLATION_REPEATABLE_READ)
   }
 
   // Scaled numerics are decoded into doubles; where Graphite writes the query
   // (browsing, exports) the wide ones are read as text.
-  async selectList(table) {
+  async selectList(table: string): Promise<string> {
     const cols = await this.listColumns(table).catch(() => [])
     if (!cols.some((c) => /^(NUMERIC|DECIMAL)\((1[6-9]|[2-9]\d)/.test(c.type) || /^(DECFLOAT|INT128)/.test(c.type))) return '*'
     return cols.map((c) => {
@@ -199,27 +247,27 @@ class FirebirdDriver {
     }).join(', ')
   }
 
-  async version() {
-    const r = await this.query("select rdb$get_context('SYSTEM', 'ENGINE_VERSION') as v from rdb$database")
+  async version(): Promise<string> {
+    const r = await this.query<{ V: string }>("select rdb$get_context('SYSTEM', 'ENGINE_VERSION') as v from rdb$database")
     return 'Firebird ' + r[0].V
   }
 
-  async database() {
+  async database(): Promise<string | undefined> {
     return String(this.config.database).split(/[\\/]/).pop()
   }
 
-  async listSchemas() {
+  async listSchemas(): Promise<SchemaInfo[]> {
     return []
   }
 
-  async currentSchema() {
+  async currentSchema(): Promise<null> {
     return null
   }
 
-  async useSchema() {}
+  async useSchema(): Promise<void> {}
 
-  async listTables() {
-    const rows = await this.query(
+  async listTables(): Promise<TableInfo[]> {
+    const rows = await this.query<{ NAME: string, KIND: string }>(
       `select trim(rdb$relation_name) as name, iif(rdb$view_blr is null, 'table', 'view') as kind
        from rdb$relations where coalesce(rdb$system_flag, 0) = 0
        order by 2, 1`,
@@ -227,8 +275,8 @@ class FirebirdDriver {
     return rows.map((r) => ({ name: r.NAME, schema: null, type: r.KIND }))
   }
 
-  async listColumns(table) {
-    const cols = await this.query(
+  async listColumns(table: string): Promise<ColumnInfo[]> {
+    const cols = await this.query<FbColumnRow>(
       `select trim(rf.rdb$field_name) as name, f.rdb$field_type as field_type, f.rdb$field_sub_type as field_sub_type,
               f.rdb$field_length as field_length, f.rdb$character_length as char_len, f.rdb$field_precision as field_precision,
               f.rdb$field_scale as field_scale, rf.rdb$null_flag as not_null, f.rdb$null_flag as domain_not_null,
@@ -238,7 +286,7 @@ class FirebirdDriver {
        where rf.rdb$relation_name = ? order by rf.rdb$field_position`,
       [table],
     )
-    const keys = await this.query(
+    const keys = await this.query<{ CT: string, COL: string, REF_TABLE: string | null, REF_COL: string | null }>(
       `select trim(rc.rdb$constraint_type) as ct, trim(seg.rdb$field_name) as col,
               trim(rrc.rdb$relation_name) as ref_table, trim(rseg.rdb$field_name) as ref_col
        from rdb$relation_constraints rc
@@ -263,19 +311,19 @@ class FirebirdDriver {
     })
   }
 
-  async schemaMap() {
-    const rows = await this.query(
+  async schemaMap(): Promise<SchemaMap> {
+    const rows = await this.query<{ T: string, C: string }>(
       `select trim(rf.rdb$relation_name) as t, trim(rf.rdb$field_name) as c
        from rdb$relation_fields rf join rdb$relations r on r.rdb$relation_name = rf.rdb$relation_name
        where coalesce(r.rdb$system_flag, 0) = 0 order by rf.rdb$relation_name, rf.rdb$field_position`,
     )
-    const map = {}
+    const map: SchemaMap = {}
     for (const r of rows) (map[r.T] ||= []).push(r.C)
     return map
   }
 
-  async listIndexes(table) {
-    const rows = await this.query(
+  async listIndexes(table: string): Promise<IndexInfo[]> {
+    const rows = await this.query<{ NAME: string, UNIQ: number, PK: number, COL: string }>(
       `select trim(i.rdb$index_name) as name, coalesce(i.rdb$unique_flag, 0) as uniq,
               (select count(*) from rdb$relation_constraints rc where rc.rdb$index_name = i.rdb$index_name and rc.rdb$constraint_type = 'PRIMARY KEY') as pk,
               trim(s.rdb$field_name) as col
@@ -283,38 +331,38 @@ class FirebirdDriver {
        where i.rdb$relation_name = ? order by i.rdb$index_name, s.rdb$field_position`,
       [table],
     )
-    const map = new Map()
+    const map = new Map<string, IndexInfo>()
     for (const r of rows) {
       if (!map.has(r.NAME)) map.set(r.NAME, { name: r.NAME, unique: r.UNIQ === 1, primary: r.PK > 0, columns: [] })
-      map.get(r.NAME).columns.push(r.COL)
+      map.get(r.NAME)!.columns.push(r.COL)
     }
     return [...map.values()]
   }
 
   // No SHOW CREATE in Firebird: views from their source, tables from the catalog.
-  async createScript(table) {
-    const view = (await this.query('select cast(rdb$view_source as varchar(8000)) as src from rdb$relations where rdb$relation_name = ? and rdb$view_blr is not null', [table]))[0]
+  async createScript(table: string): Promise<string> {
+    const view = (await this.query<{ SRC: unknown }>('select cast(rdb$view_source as varchar(8000)) as src from rdb$relations where rdb$relation_name = ? and rdb$view_blr is not null', [table]))[0]
     if (view) return `CREATE VIEW ${this.quote(table)} AS\n${String(view.SRC).trim()};`
     const cols = await this.listColumns(table)
     const lines = cols.map((c) => `  ${this.quote(c.name)} ${c.type}${c.auto ? ' GENERATED BY DEFAULT AS IDENTITY' : ''}${c.default ? ' DEFAULT ' + c.default : ''}${c.nullable ? '' : ' NOT NULL'}`)
     const pk = cols.filter((c) => c.primary).map((c) => this.quote(c.name))
     if (pk.length) lines.push(`  PRIMARY KEY (${pk.join(', ')})`)
     for (const c of cols.filter((x) => x.references)) {
-      const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references)
+      const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references!)!
       lines.push(`  FOREIGN KEY (${this.quote(c.name)}) REFERENCES ${this.quote(refTable)} (${this.quote(refCol)})`)
     }
     return `CREATE TABLE ${this.quote(table)} (\n${lines.join(',\n')}\n);`
   }
 
-  async erModel() {
-    const cols = []
-    const fks = []
+  async erModel(): Promise<ErFromModel> {
+    const cols: ErColumnRow[] = []
+    const fks: ErForeignKey[] = []
     for (const tb of await this.listTables()) {
       const list = await this.listColumns(tb.name)
       for (const c of list) cols.push({ table: tb.name, kind: tb.type, ...c })
-      const byRef = new Map()
+      const byRef = new Map<string, ErForeignKey>()
       for (const c of list.filter((x) => x.references)) {
-        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references)
+        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references!)!
         byRef.set(`${c.name}`, { name: `fk_${tb.name}_${c.name}`, table: tb.name, columns: [c.name], refSchema: null, refTable, refColumns: [refCol] })
       }
       fks.push(...byRef.values())
@@ -324,3 +372,4 @@ class FirebirdDriver {
 }
 
 module.exports = FirebirdDriver
+export type { FirebirdDriver }

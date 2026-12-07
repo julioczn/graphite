@@ -1,15 +1,31 @@
 // Graphite website: language switch (en/pt/es) and download links that point
 // straight at the latest GitHub release's files. Works without JS too: the
 // HTML is in English and every download link falls back to the releases page.
+
+// Types only (this is a plain script: the declarations below are global and erased).
+// Chromium's User-Agent Client Hints, not in every browser yet.
+interface Navigator {
+  userAgentData?: { platform: string }
+}
+type SiteLang = 'en' | 'pt' | 'es'
+type SiteOs = 'mac' | 'win' | 'linux'
+/** Translation key → text (HTML allowed). */
+type SiteDict = Record<string, string>
+/** The bits of GitHub's "latest release" JSON the page uses. */
+interface GitHubRelease {
+  tag_name: string
+  assets: { name: string; browser_download_url: string }[]
+}
+
 (function () {
   'use strict'
 
   document.documentElement.classList.add('js')
-  var reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches
+  var reduced = (window.matchMedia as Window['matchMedia'] | undefined) && matchMedia('(prefers-reduced-motion: reduce)').matches
 
   var REPO = 'julioczn/graphite'
 
-  var T = {
+  var T: Record<string, SiteDict> = {
     pt: {
       'nav.features': 'Recursos',
       'nav.dbs': 'Bancos',
@@ -411,20 +427,20 @@
       'foot.faq': 'Preguntas frecuentes',
     },
   }
-  var EN_EXTRA = { 'dl.for': 'Download for {os}', 'dl.version': 'Current version: {v}.' }
+  var EN_EXTRA: SiteDict = { 'dl.for': 'Download for {os}', 'dl.version': 'Current version: {v}.' }
 
   // English is the HTML itself; remember it so switching back works.
-  var original = {}
-  document.querySelectorAll('[data-i18n]').forEach(function (el) { original[el.dataset.i18n] = el.innerHTML })
-  document.querySelectorAll('[data-i18n-alt]').forEach(function (el) { original[el.dataset.i18nAlt] = el.alt })
-  document.querySelectorAll('[data-i18n-aria]').forEach(function (el) { original[el.dataset.i18nAria] = el.getAttribute('aria-label') })
+  var original: Record<string, string | null> = {}
+  document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(function (el) { original[el.dataset.i18n!] = el.innerHTML })
+  document.querySelectorAll<HTMLImageElement>('[data-i18n-alt]').forEach(function (el) { original[el.dataset.i18nAlt!] = el.alt })
+  document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach(function (el) { original[el.dataset.i18nAria!] = el.getAttribute('aria-label') })
 
-  var lang = 'en'
-  var release = null
+  var lang: SiteLang = 'en'
+  var release: GitHubRelease | null = null
 
-  function tr(key, params) {
+  function tr(key: string, params?: Record<string, string>): string {
     var s = (T[lang] && T[lang][key]) || EN_EXTRA[key] || original[key] || key
-    if (params) s = s.replace(/\{(\w+)\}/g, function (m, k) { return k in params ? params[k] : m })
+    if (params) s = s.replace(/\{(\w+)\}/g, function (m, k: string) { return k in params ? params[k] : m })
     return s
   }
 
@@ -433,39 +449,39 @@
   var BASE = 'https://julioczn.github.io/graphite/'
   var head = {
     title: document.title,
-    desc: document.querySelector('meta[name="description"]').content,
+    desc: document.querySelector<HTMLMetaElement>('meta[name="description"]')!.content,
   }
   function applyHead() {
     document.title = lang === 'en' ? head.title : tr('meta.title')
-    document.querySelector('meta[name="description"]').content = lang === 'en' ? head.desc : tr('meta.desc')
-    var canonical = document.querySelector('link[data-canonical]')
+    document.querySelector<HTMLMetaElement>('meta[name="description"]')!.content = lang === 'en' ? head.desc : tr('meta.desc')
+    var canonical = document.querySelector<HTMLLinkElement>('link[data-canonical]')
     if (canonical) canonical.href = lang === 'en' ? BASE : BASE + '?lang=' + lang
   }
-  function urlLang() {
+  function urlLang(): string | null {
     var m = /[?&]lang=(en|pt|es)\b/.exec(location.search)
     return m ? m[1] : null
   }
 
-  function apply(next) {
-    lang = T[next] ? next : 'en'
+  function apply(next: string) {
+    lang = T[next] ? (next as SiteLang) : 'en'
     document.documentElement.lang = { en: 'en', pt: 'pt-BR', es: 'es' }[lang]
     applyHead()
-    document.querySelectorAll('[data-i18n]').forEach(function (el) {
+    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(function (el) {
       // Only our own static strings are inserted (some contain <code>).
-      el.innerHTML = lang === 'en' ? original[el.dataset.i18n] : tr(el.dataset.i18n)
+      el.innerHTML = lang === 'en' ? original[el.dataset.i18n!]! : tr(el.dataset.i18n!)
     })
-    document.querySelectorAll('[data-i18n-alt]').forEach(function (el) {
-      el.alt = lang === 'en' ? original[el.dataset.i18nAlt] : tr(el.dataset.i18nAlt)
+    document.querySelectorAll<HTMLImageElement>('[data-i18n-alt]').forEach(function (el) {
+      el.alt = lang === 'en' ? original[el.dataset.i18nAlt!]! : tr(el.dataset.i18nAlt!)
     })
-    document.querySelectorAll('[data-i18n-aria]').forEach(function (el) {
-      el.setAttribute('aria-label', lang === 'en' ? original[el.dataset.i18nAria] : tr(el.dataset.i18nAria))
+    document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach(function (el) {
+      el.setAttribute('aria-label', lang === 'en' ? original[el.dataset.i18nAria!]! : tr(el.dataset.i18nAria!))
     })
-    document.getElementById('lang').value = lang
+    ;(document.getElementById('lang') as HTMLSelectElement).value = lang
     renderDownloads()
   }
 
   // --- downloads --------------------------------------------------------------
-  function detectOs() {
+  function detectOs(): SiteOs | null {
     var p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase()
     var ua = navigator.userAgent.toLowerCase()
     if (p.indexOf('mac') >= 0 || ua.indexOf('mac os') >= 0) return 'mac'
@@ -473,15 +489,15 @@
     if (p.indexOf('linux') >= 0 || ua.indexOf('linux') >= 0) return ua.indexOf('android') >= 0 ? null : 'linux'
     return null
   }
-  var OS_NAME = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
+  var OS_NAME: Record<SiteOs, string> = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
   // The browser rarely says which distribution; Fedora's Firefox does.
-  var primaryFor = function (os) {
+  var primaryFor = function (os: SiteOs): string {
     if (os === 'mac') return 'mac-arm64'
     if (os === 'win') return 'win'
     return navigator.userAgent.toLowerCase().indexOf('fedora') >= 0 ? 'rpm' : 'deb'
   }
 
-  var MATCH = {
+  var MATCH: Record<string, RegExp> = {
     'mac-arm64': /-arm64\.dmg$/,
     'mac-x64': /-x64\.dmg$/,
     deb: /_amd64\.deb$/,
@@ -494,8 +510,8 @@
 
   function renderDownloads() {
     var os = detectOs()
-    document.querySelectorAll('[data-dl="primary"]').forEach(function (primary) {
-      var label = primary.querySelector('[data-dl-label]')
+    document.querySelectorAll<HTMLAnchorElement>('[data-dl="primary"]').forEach(function (primary) {
+      var label = primary.querySelector('[data-dl-label]')!
       if (os) {
         primary.dataset.target = primaryFor(os)
         label.textContent = tr('dl.for', { os: OS_NAME[os] })
@@ -506,9 +522,9 @@
       }
     })
     if (!release) return
-    document.querySelectorAll('[data-dl]').forEach(function (a) {
+    document.querySelectorAll<HTMLAnchorElement>('[data-dl]').forEach(function (a) {
       var key = a.dataset.dl === 'primary' ? a.dataset.target : a.dataset.dl
-      var asset = key && release.assets.find(function (x) { return MATCH[key].test(x.name) })
+      var asset = key && release!.assets.find(function (x) { return MATCH[key!].test(x.name) })
       if (asset) a.href = asset.browser_download_url
     })
     var version = release.tag_name.replace(/^v/, '')
@@ -520,7 +536,7 @@
     if (!window.fetch) return
     fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
       .then(function (r) { return r.ok ? r.json() : null })
-      .then(function (data) {
+      .then(function (data: GitHubRelease | null) {
         if (data && Array.isArray(data.assets)) {
           release = data
           renderDownloads()
@@ -530,10 +546,10 @@
   }
 
   // --- language: saved choice, else the browser's -----------------------------
-  function storedLang() {
+  function storedLang(): string | null {
     try { return localStorage.getItem('graphite-site-lang') } catch (e) { return null }
   }
-  function browserLang() {
+  function browserLang(): SiteLang {
     var langs = navigator.languages || [navigator.language || 'en']
     for (var i = 0; i < langs.length; i++) {
       var l = String(langs[i]).toLowerCase()
@@ -544,9 +560,9 @@
     return 'en'
   }
 
-  document.getElementById('lang').addEventListener('change', function (e) {
-    try { localStorage.setItem('graphite-site-lang', e.target.value) } catch (err) {}
-    apply(e.target.value)
+  document.getElementById('lang')!.addEventListener('change', function (e) {
+    try { localStorage.setItem('graphite-site-lang', (e.target as HTMLSelectElement).value) } catch (err) {}
+    apply((e.target as HTMLSelectElement).value)
     // Keep the language in the address, so a shared link opens in it.
     try {
       var u = new URL(location.href)
@@ -558,7 +574,7 @@
 
   // --- hero: typed database names ---------------------------------------------
   var NAMES = ['PostgreSQL', 'MongoDB', 'MySQL', 'Redis', 'DynamoDB', 'SQL Server', 'ClickHouse', 'Oracle', 'Cassandra', 'SQLite', 'Snowflake', 'SurrealDB', 'DuckDB', 'BigQuery']
-  var typed = document.querySelector('[data-typed]')
+  var typed = document.querySelector<HTMLElement>('[data-typed]')
   if (typed && !reduced) {
     var n = 0
     var pos = NAMES[0].length
@@ -570,7 +586,7 @@
       } else {
         pos++
       }
-      typed.textContent = NAMES[n].slice(0, pos)
+      typed!.textContent = NAMES[n].slice(0, pos)
       var delay = deleting ? 45 : 85
       if (!deleting && pos === NAMES[n].length) { deleting = true; delay = 1900 }
       setTimeout(tick, delay)
@@ -579,19 +595,19 @@
   }
 
   // --- hero: screenshot tabs (auto-advance until the visitor picks one) ---------
-  var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-shot]'))
-  var timer = null
-  function show(name) {
+  var tabs: HTMLElement[] = Array.prototype.slice.call(document.querySelectorAll('[data-shot]'))
+  var timer: number | null = null // (clearInterval(null) does nothing)
+  function show(name: string | undefined) {
     tabs.forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.shot === name)) })
-    document.querySelectorAll('[data-shot-img]').forEach(function (img) { img.hidden = img.dataset.shotImg !== name })
+    document.querySelectorAll<HTMLElement>('[data-shot-img]').forEach(function (img) { img.hidden = img.dataset.shotImg !== name })
   }
   tabs.forEach(function (b, i) {
-    b.addEventListener('click', function () { clearInterval(timer); show(b.dataset.shot) })
+    b.addEventListener('click', function () { clearInterval(timer as number); show(b.dataset.shot) })
     b.addEventListener('keydown', function (e) {
       var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
       if (!d) return
       var next = tabs[(i + d + tabs.length) % tabs.length]
-      clearInterval(timer)
+      clearInterval(timer as number)
       show(next.dataset.shot)
       next.focus()
     })
@@ -599,7 +615,7 @@
   if (tabs.length && !reduced && 'IntersectionObserver' in window) {
     var stage = document.querySelector('.stage')
     var visible = false
-    new IntersectionObserver(function (es) { visible = es[0].isIntersecting }).observe(stage)
+    new IntersectionObserver(function (es) { visible = es[0].isIntersecting }).observe(stage!)
     timer = setInterval(function () {
       if (!visible || document.hidden) return
       var i = tabs.findIndex(function (b) { return b.getAttribute('aria-selected') === 'true' })
@@ -610,15 +626,15 @@
   // --- marquee: second copy for a seamless loop ---------------------------------
   var track = document.querySelector('.marquee-track')
   if (track && !reduced) {
-    Array.prototype.slice.call(track.children).forEach(function (li) {
-      var c = li.cloneNode(true)
+    Array.prototype.slice.call(track.children).forEach(function (li: Element) {
+      var c = li.cloneNode(true) as Element
       c.setAttribute('aria-hidden', 'true')
-      track.appendChild(c)
+      track!.appendChild(c)
     })
   }
 
   // --- scroll reveal ------------------------------------------------------------
-  var items = document.querySelectorAll('.reveal')
+  var items = document.querySelectorAll<HTMLElement>('.reveal')
   if ('IntersectionObserver' in window && !reduced) {
     var io = new IntersectionObserver(function (es) {
       es.forEach(function (e) {
@@ -631,7 +647,7 @@
       // Already on screen (a reload halfway down): show it right away.
       if (el.getBoundingClientRect().top < window.innerHeight) return el.classList.add('in')
       // Stagger siblings a little (cards in a grid).
-      var sib = Array.prototype.indexOf.call(el.parentNode.children, el)
+      var sib = Array.prototype.indexOf.call(el.parentNode!.children, el)
       if (el.classList.contains('card')) el.style.transitionDelay = Math.min(sib, 5) * 60 + 'ms'
       io.observe(el)
     })

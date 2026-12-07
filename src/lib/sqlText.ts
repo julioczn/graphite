@@ -5,7 +5,7 @@ import { store } from './store'
 
 const dialect = () => store.connection?.dialect
 
-export function quoteIdent(name) {
+export function quoteIdent(name: unknown) {
   const s = String(name)
   if (dialect() === 'mysql' || dialect() === 'clickhouse') return '`' + s.replace(/`/g, '``') + '`'
   if (dialect() === 'mssql') return '[' + s.replace(/]/g, ']]') + ']'
@@ -13,21 +13,21 @@ export function quoteIdent(name) {
   return `"${s.replace(/"/g, '""')}"`
 }
 
-export function qualifiedName(table, schema) {
+export function qualifiedName(table: string, schema?: string | null) {
   return schema ? `${quoteIdent(schema)}.${quoteIdent(table)}` : quoteIdent(table)
 }
 
 // As written in a query: tables of the current schema / database unqualified.
-export function tableName(table, schema) {
+export function tableName(table: string, schema?: string | null) {
   const current = store.connection?.schema ?? (dialect() === 'postgres' ? 'public' : null)
   return !schema || schema === current ? quoteIdent(table) : qualifiedName(table, schema)
 }
 
-export function literal(v) {
+export function literal(v: unknown) {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : `'${v}'`
   // No boolean literals in SQLite, SQL Server (bit) or Oracle before 23ai.
-  if (typeof v === 'boolean') return ['sqlite', 'mssql', 'oracle'].includes(dialect()) ? (v ? '1' : '0') : (v ? 'TRUE' : 'FALSE')
+  if (typeof v === 'boolean') return (['sqlite', 'mssql', 'oracle'] as (string | undefined)[]).includes(dialect()) ? (v ? '1' : '0') : (v ? 'TRUE' : 'FALSE')
   // BigQuery escapes with backslashes and has no '' doubling.
   if (dialect() === 'bigquery') return `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
   let s = String(v).replace(/'/g, "''")
@@ -47,7 +47,7 @@ export function literal(v) {
 //  - PostgreSQL xml and geometric types have no `=`: compare their text.
 const PG_NO_EQUALITY = /^(xml|point|line|lseg|box|path|polygon|circle)$/
 
-function operands(col, value, type) {
+function operands(col: string, value: unknown, type: string | null | undefined): [string, string] {
   const t = String(type || '').toLowerCase()
   const lit = literal(value)
   if (dialect() === 'mysql') {
@@ -63,13 +63,13 @@ function operands(col, value, type) {
 
 // `col = value`, `col <> value`, `col IS NULL` / `col IS NOT NULL`.
 // `type` is the column type from conn/listColumns, when known.
-export function condition(field, value, negate = false, type = null) {
+export function condition(field: string, value: unknown, negate = false, type: string | null = null) {
   const col = quoteIdent(field)
   if (value === null || value === undefined) return `${col} IS ${negate ? 'NOT ' : ''}NULL`
   const [left, right] = operands(col, value, type)
   return `${left} ${negate ? '<>' : '='} ${right}`
 }
 
-export function insertSql(target, fields, values) {
+export function insertSql(target: string, fields: string[], values: unknown[]) {
   return `INSERT INTO ${target} (${fields.map(quoteIdent).join(', ')})\nVALUES (${values.map(literal).join(', ')});`
 }

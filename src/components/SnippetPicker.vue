@@ -1,34 +1,39 @@
-<script setup>
+<script setup lang="ts">
 // Searchable list of SQL snippets, opened from the query toolbar. Picking one
 // emits it; the query tab expands it in the editor.
+import type { PropType } from 'vue'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import { snippetsFor, preview } from '../lib/snippets'
 import { t } from '../lib/i18n'
 import { workspaces } from '../lib/workspaces'
 
-const props = defineProps({ anchor: Object, dialect: String }) // anchor: DOMRect of the button
-const emit = defineEmits(['pick', 'close'])
+type Snippet = ReturnType<typeof snippetsFor>[number]
+type ListedSnippet = Snippet & { line: string }
+type Row = { header: string; s?: undefined; i?: undefined } | { header?: undefined; s: ListedSnippet; i: number }
 
-const el = ref(null)
-const input = ref(null)
-const list = ref(null)
+const props = defineProps({ anchor: Object as PropType<DOMRect>, dialect: String }) // anchor: DOMRect of the button
+const emit = defineEmits<{ pick: [snippet: ListedSnippet]; close: [] }>()
+
+const el = ref<HTMLElement | null>(null)
+const input = ref<HTMLInputElement | null>(null)
+const list = ref<HTMLElement | null>(null)
 const query = ref('')
 const active = ref(0)
 
-const all = computed(() => snippetsFor(props.dialect).map((s) => ({ ...s, line: preview(s.body) })))
-const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const all = computed<ListedSnippet[]>(() => snippetsFor(props.dialect).map((s) => ({ ...s, line: preview(s.body) })))
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const filtered = computed(() => {
   const q = norm(query.value.trim())
   if (!q) return all.value
   return all.value.filter((s) => norm(`${s.trigger} ${s.title} ${s.group} ${s.line}`).includes(q))
     // exact trigger first, then trigger prefix
-    .sort((a, b) => (b.trigger === q) - (a.trigger === q) || b.trigger.startsWith(q) - a.trigger.startsWith(q))
+    .sort((a, b) => Number(b.trigger === q) - Number(a.trigger === q) || Number(b.trigger.startsWith(q)) - Number(a.trigger.startsWith(q)))
 })
 // Group headers only without a search (a search mixes groups by relevance).
 const rows = computed(() => {
-  const out = []
-  let group = null
+  const out: Row[] = []
+  let group: string | null = null
   for (const [i, s] of filtered.value.entries()) {
     if (!query.value.trim() && s.group !== group) out.push({ header: (group = s.group) })
     out.push({ s, i })
@@ -55,11 +60,11 @@ watch(active, async () => {
   list.value?.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' })
 })
 
-function pick(s) {
+function pick(s: ListedSnippet) {
   emit('pick', s)
 }
 
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   const n = filtered.value.length
   if (e.key === 'Escape') { e.preventDefault(); emit('close') }
   else if (e.key === 'ArrowDown') { e.preventDefault(); if (n) active.value = (active.value + 1) % n }
@@ -69,8 +74,8 @@ function onKey(e) {
 
 // The toolbar button toggles the picker itself; ignore it here so a click on
 // it closes instead of closing and reopening.
-function onDocDown(e) {
-  if (!el.value?.contains(e.target) && !e.target.closest?.('[data-snippet-toggle]')) emit('close')
+function onDocDown(e: MouseEvent) {
+  if (!el.value?.contains(e.target as Node) && !(e.target as Element).closest?.('[data-snippet-toggle]')) emit('close')
 }
 const onResize = () => emit('close')
 onMounted(() => {
@@ -95,12 +100,12 @@ onBeforeUnmount(() => {
         <template v-for="(r, k) in rows" :key="k">
           <div v-if="r.header" class="group">{{ r.header }}</div>
           <button v-else type="button" class="row" :class="{ on: r.i === active }"
-                  @mouseenter="active = r.i" @click="pick(r.s)">
+                  @mouseenter="active = r.i!" @click="pick(r.s!)">
             <span class="top">
-              <span class="title">{{ r.s.title }}</span>
-              <span class="trigger" :title="t('Digite isto no editor e escolha no autocomplete')">{{ r.s.trigger }}</span>
+              <span class="title">{{ r.s!.title }}</span>
+              <span class="trigger" :title="t('Digite isto no editor e escolha no autocomplete')">{{ r.s!.trigger }}</span>
             </span>
-            <span class="line">{{ r.s.line }}</span>
+            <span class="line">{{ r.s!.line }}</span>
           </button>
         </template>
         <div v-if="!filtered.length" class="none">{{ t('Nenhum snippet para “{query}”', { query }) }}</div>

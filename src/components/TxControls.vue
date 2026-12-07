@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Commit mode switch plus Commit / Rollback while a transaction is open.
 // The transaction belongs to the connection, so every tab shows the same state.
 import { ref } from 'vue'
@@ -10,7 +10,7 @@ const sess = useSession()
 
 const busy = ref(false)
 
-async function act(fn) {
+async function act(fn: () => Promise<unknown>) {
   busy.value = true
   try {
     await fn()

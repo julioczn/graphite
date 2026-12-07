@@ -6,16 +6,40 @@
 //
 // explain(d, sql, { analyze }) runs EXPLAIN on driver d. ANALYZE executes the
 // statement: the caller wraps writes in a transaction that is rolled back.
-const { rowsOf } = require('./sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import { rowsOf } from './sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver, ExecResult } from '../drivers/types.cts'
 
-const num = (v) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? undefined : Number(v))
-const strip = (sql) => sql.trim().replace(/;\s*$/, '')
-const node = (op, extra = {}) => ({ op, detail: [], children: [], ...extra })
+export interface PlanNode {
+  op: string
+  target?: string
+  detail: string[]
+  cost?: number
+  rows?: number
+  actualRows?: number
+  time?: number
+  loops?: number
+  children: PlanNode[]
+}
+
+export interface Plan {
+  root: PlanNode
+  raw: string
+  analyzed: boolean
+  totals: { cost?: number, time?: number, planning?: number, execution?: number }
+}
+
+// MySQL-family drivers set `flavor` (mariadb, tidb, starrocks…) from the server version.
+type ExplainDriver = Driver & { flavor?: string }
+
+const num = (v: unknown) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? undefined : Number(v))
+const strip = (sql: string) => sql.trim().replace(/;\s*$/, '')
+const node = (op: string, extra: Partial<PlanNode> = {}): PlanNode => ({ op, detail: [], children: [], ...extra })
 
 // --- PostgreSQL: EXPLAIN (FORMAT JSON) -----------------------------------------------
 const PG_DETAIL = ['Index Cond', 'Recheck Cond', 'Filter', 'Join Filter', 'Hash Cond', 'Merge Cond', 'Sort Key', 'Group Key', 'Sort Method', 'Rows Removed by Filter', 'Rows Removed by Join Filter', 'Heap Fetches', 'Workers Planned', 'Workers Launched', 'Strategy', 'Partial Mode', 'Subplan Name', 'Output']
-function pgNode(p) {
+// p: one node of PostgreSQL's JSON plan.
+function pgNode(p: Record<string, any>): PlanNode {
   const target = p['Relation Name']
     ? `${p['Schema'] ? p['Schema'] + '.' : ''}${p['Relation Name']}${p['Alias'] && p['Alias'] !== p['Relation Name'] ? ' ' + p['Alias'] : ''}`
     : p['CTE Name'] || p['Function Name'] || undefined
@@ -40,10 +64,10 @@ function pgNode(p) {
   return n
 }
 
-async function pgExplain(d, sql, analyze) {
+async function pgExplain(d: Driver, sql: string, analyze: boolean): Promise<Plan> {
   const opts = analyze ? 'analyze, buffers, format json' : 'format json'
   // CockroachDB and Redshift don't take FORMAT JSON: fall back to the text plan.
-  let r
+  let r: ExecResult
   try {
     r = await d.execute(`explain (${opts}) ${strip(sql)}`, [], { raw: true })
   } catch (e) {
@@ -64,19 +88,19 @@ async function pgExplain(d, sql, analyze) {
 // --- indented text plans (MySQL FORMAT=TREE / EXPLAIN ANALYZE, CockroachDB,
 // ClickHouse, Trino…): one node per line, depth from the indentation. -----------
 const MYSQL_LINE = /^->\s*(.*?)(?:\s+\(cost=([\d.e+]+)(?:\.\.([\d.e+]+))?\s+rows=([\d.e+]+)\))?(?:\s+\(actual time=([\d.e+]+)\.\.([\d.e+]+)\s+rows=([\d.e+]+)\s+loops=(\d+)\))?\s*$/
-function textTree(all) {
+function textTree(all: string[]): PlanNode {
   const lines = all.filter((l) => l.trim())
   // MySQL marks nodes with "->", CockroachDB with "•"; other lines are details.
   const arrow = lines.some((l) => /^\s*->/.test(l))
   const bullet = !arrow && lines.some((l) => l.includes('•'))
-  const isNode = (l) => (arrow ? /^\s*->/.test(l) : bullet ? l.includes('•') : true)
-  const depthOf = (l) => (arrow ? l.indexOf('->') : bullet ? l.indexOf('•') : /^\s*/.exec(l)[0].length)
+  const isNode = (l: string) => (arrow ? /^\s*->/.test(l) : bullet ? l.includes('•') : true)
+  const depthOf = (l: string) => (arrow ? l.indexOf('->') : bullet ? l.indexOf('•') : /^\s*/.exec(l)![0].length)
   const root = node(t('Plano'))
-  const stack = [{ depth: -1, n: root }]
+  const stack: { depth: number, n: PlanNode }[] = [{ depth: -1, n: root }]
   for (const raw of lines) {
     if (!isNode(raw)) {
       const text = raw.replace(/^[\s│|]*/, '').trim()
-      if (text) stack.at(-1).n.detail.push(text)
+      if (text) stack.at(-1)!.n.detail.push(text)
       continue
     }
     const depth = depthOf(raw)
@@ -85,23 +109,24 @@ function textTree(all) {
     const n = m
       ? node(m[1], { cost: num(m[3] ?? m[2]), rows: num(m[4]), time: m[6] !== undefined ? Number(m[6]) * Number(m[8] || 1) : undefined, actualRows: num(m[7]), loops: num(m[8]) })
       : node(text)
-    while (stack.length > 1 && stack.at(-1).depth >= depth) stack.pop()
-    stack.at(-1).n.children.push(n)
+    while (stack.length > 1 && stack.at(-1)!.depth >= depth) stack.pop()
+    stack.at(-1)!.n.children.push(n)
     stack.push({ depth, n })
   }
   return root.children.length === 1 && !root.detail.length ? root.children[0] : root
 }
 
-async function textExplain(d, sql, analyze) {
+async function textExplain(d: Driver, sql: string, analyze: boolean): Promise<Plan> {
   const r = await d.execute(sql, [], { raw: true })
   // One column with many lines, or one row whose cell holds the whole tree.
-  const lines = (r.rows || []).flatMap((row) => String(row.filter((v) => v !== null).join('  ')).split('\n'))
+  const lines: string[] = (r.rows || []).flatMap((row: unknown[]) => String(row.filter((v) => v !== null).join('  ')).split('\n'))
   return { root: textTree(lines), raw: lines.join('\n'), analyzed: !!analyze, totals: {} }
 }
 
 // --- MySQL family -------------------------------------------------------------------
 // MariaDB: FORMAT=JSON (no TREE); walk the query_block structure.
-function mariaNode(key, v) {
+// v: a part of MariaDB's JSON plan.
+function mariaNode(key: string, v: any): PlanNode[] {
   if (Array.isArray(v)) return v.map((x) => mariaNode(key, x)).flat()
   if (!v || typeof v !== 'object') return []
   if (key === 'table') {
@@ -118,7 +143,7 @@ function mariaNode(key, v) {
     n.children = Object.entries(v).filter(([k]) => /materialized|subquer|query_block/.test(k)).flatMap(([k, x]) => mariaNode(k, x))
     return [n]
   }
-  const label = { query_block: 'Query block', nested_loop: 'Nested loop', filesort: 'Sort', temporary_table: 'Temporary table', read_sorted_file: 'Read sorted', union_result: 'Union', having_condition: 'Having', duplicates_removal: 'Distinct', block_nl_join: 'Block nested loop', materialized: 'Materialize', subqueries: 'Subquery' }[key]
+  const label = ({ query_block: 'Query block', nested_loop: 'Nested loop', filesort: 'Sort', temporary_table: 'Temporary table', read_sorted_file: 'Read sorted', union_result: 'Union', having_condition: 'Having', duplicates_removal: 'Distinct', block_nl_join: 'Block nested loop', materialized: 'Materialize', subqueries: 'Subquery' } as Record<string, string | undefined>)[key]
   const kids = Object.entries(v).flatMap(([k, x]) => (typeof x === 'object' ? mariaNode(k, x) : []))
   if (!label) return kids
   const n = node(label, { time: num(v.r_total_time_ms), cost: num(v.cost) })
@@ -129,15 +154,15 @@ function mariaNode(key, v) {
 }
 
 // TiDB: a table whose `id` column carries the tree drawing.
-async function tidbExplain(d, sql, analyze) {
+async function tidbExplain(d: Driver, sql: string, analyze: boolean): Promise<Plan> {
   const r = await d.execute(`explain ${analyze ? 'analyze ' : ''}${strip(sql)}`, [], { raw: true })
-  const col = (name) => r.fields.findIndex((f) => f.toLowerCase() === name)
+  const col = (name: string) => r.fields.findIndex((f: string) => f.toLowerCase() === name)
   const [id, est, act, task, obj, info, exec] = ['id', 'estrows', 'actrows', 'task', 'access object', 'operator info', 'execution info'].map(col)
   const root = node(t('Plano'))
-  const stack = [{ depth: -1, n: root }]
+  const stack: { depth: number, n: PlanNode }[] = [{ depth: -1, n: root }]
   for (const row of r.rows) {
     const raw = String(row[id])
-    const depth = /^[\s│├└─]*/.exec(raw)[0].length
+    const depth = /^[\s│├└─]*/.exec(raw)![0].length
     const n = node(raw.replace(/^[\s│├└─]*/, '').replace(/_\d+$/, ''), {
       target: obj >= 0 ? row[obj] || undefined : undefined,
       rows: num(row[est]),
@@ -150,14 +175,14 @@ async function tidbExplain(d, sql, analyze) {
       const tm = /time:([\d.]+)(ms|µs|s)/.exec(row[exec])
       if (tm) n.time = Number(tm[1]) * (tm[2] === 's' ? 1000 : tm[2] === 'µs' ? 0.001 : 1)
     }
-    while (stack.length > 1 && stack.at(-1).depth >= depth) stack.pop()
-    stack.at(-1).n.children.push(n)
+    while (stack.length > 1 && stack.at(-1)!.depth >= depth) stack.pop()
+    stack.at(-1)!.n.children.push(n)
     stack.push({ depth, n })
   }
-  return { root: root.children.length === 1 ? root.children[0] : root, raw: r.rows.map((x) => x.join('  ')).join('\n'), analyzed: !!analyze, totals: {} }
+  return { root: root.children.length === 1 ? root.children[0] : root, raw: r.rows.map((x: unknown[]) => x.join('  ')).join('\n'), analyzed: !!analyze, totals: {} }
 }
 
-async function mysqlExplain(d, sql, analyze) {
+async function mysqlExplain(d: ExplainDriver, sql: string, analyze: boolean): Promise<Plan> {
   if (d.flavor === 'tidb') return tidbExplain(d, sql, analyze)
   if (d.flavor === 'mariadb') {
     const r = await d.execute(`${analyze ? 'analyze' : 'explain'} format=json ${strip(sql)}`, [], { raw: true })
@@ -175,7 +200,7 @@ async function mysqlExplain(d, sql, analyze) {
 }
 
 // --- SQLite: EXPLAIN QUERY PLAN (id, parent, notused, detail) ---------------------------
-async function sqliteExplain(d, sql) {
+async function sqliteExplain(d: Driver, sql: string): Promise<Plan> {
   const rows = await rowsOf(d, `explain query plan ${strip(sql)}`)
   const byId = new Map([[0, node(t('Plano'))]])
   for (const r of rows) {
@@ -184,30 +209,30 @@ async function sqliteExplain(d, sql) {
     const n = m ? node(m[1].toUpperCase(), { target: m[2] || undefined }) : node(text)
     if (/^SCAN /i.test(text) && !/USING (COVERING )?INDEX/i.test(text)) n.detail.push(t('Varre a tabela inteira'))
     byId.set(Number(r.id), n)
-    ;(byId.get(Number(r.parent)) || byId.get(0)).children.push(n)
+    ;(byId.get(Number(r.parent)) || byId.get(0)!).children.push(n)
   }
-  const root = byId.get(0)
+  const root = byId.get(0)!
   return { root: root.children.length === 1 ? root.children[0] : root, raw: rows.map((r) => `${r.id}|${r.parent}|${r.detail}`).join('\n'), analyzed: false, totals: {} }
 }
 
 // --- SQL Server: SHOWPLAN_ALL / STATISTICS PROFILE (NodeId, Parent, …) -----------------
-async function mssqlExplain(d, sql, analyze) {
+async function mssqlExplain(d: Driver, sql: string, analyze: boolean): Promise<Plan> {
   const set = analyze ? 'statistics profile' : 'showplan_all'
   await d.execute(`set ${set} on`)
-  let r
+  let r: ExecResult
   try {
     r = await d.execute(strip(sql), [], { raw: true })
   } finally {
     await d.execute(`set ${set} off`).catch(() => {})
   }
-  const col = (name) => r.fields.indexOf(name)
+  const col = (name: string) => r.fields.indexOf(name)
   const [id, parent, phys, logical, arg, est, cost, rows, execs, stmt] = ['NodeId', 'Parent', 'PhysicalOp', 'LogicalOp', 'Argument', 'EstimateRows', 'TotalSubtreeCost', 'Rows', 'Executes', 'StmtText'].map(col)
   const byId = new Map([[0, node(t('Plano'))]])
   for (const row of r.rows) {
     if (!row[phys]) {
       // The statement line itself.
-      byId.get(0).op = String(row[stmt] || '').trim().slice(0, 80) || t('Plano')
-      byId.get(0).cost = num(row[cost])
+      byId.get(0)!.op = String(row[stmt] || '').trim().slice(0, 80) || t('Plano')
+      byId.get(0)!.cost = num(row[cost])
       continue
     }
     const n = node(row[phys] === row[logical] || !row[logical] ? row[phys] : `${row[phys]} (${row[logical]})`, {
@@ -218,22 +243,22 @@ async function mssqlExplain(d, sql, analyze) {
     if (obj) n.target = obj[1].replace(/\[|\]/g, '')
     if (a) n.detail.push(a.length > 400 ? a.slice(0, 400) + '…' : a)
     byId.set(Number(row[id]), n)
-    ;(byId.get(Number(row[parent])) || byId.get(0)).children.push(n)
+    ;(byId.get(Number(row[parent])) || byId.get(0)!).children.push(n)
   }
-  const root = byId.get(0)
-  return { root, raw: r.rows.map((x) => x[stmt]).join('\n'), analyzed: !!analyze, totals: { cost: root.cost } }
+  const root = byId.get(0)!
+  return { root, raw: r.rows.map((x: unknown[]) => x[stmt]).join('\n'), analyzed: !!analyze, totals: { cost: root.cost } }
 }
 
 // --- Oracle: EXPLAIN PLAN into PLAN_TABLE ---------------------------------------------
-async function oracleExplain(d, sql) {
+async function oracleExplain(d: Driver, sql: string): Promise<Plan> {
   const id = `graphite_${Date.now() % 1e9}`
   await d.execute(`explain plan set statement_id = '${id}' for ${strip(sql)}`)
   try {
     const rows = await rowsOf(d,
       `select id, parent_id, operation, options, object_owner, object_name, cost, cardinality, bytes, access_predicates, filter_predicates
        from plan_table where statement_id = :1 order by id`, [id])
-    const byId = new Map()
-    let root = null
+    const byId = new Map<number, PlanNode>()
+    let root: PlanNode | null = null
     for (const r of rows) {
       const n = node([r.operation, r.options].filter(Boolean).join(' '), {
         target: r.object_name ? `${r.object_owner ? r.object_owner + '.' : ''}${r.object_name}` : undefined,
@@ -253,7 +278,8 @@ async function oracleExplain(d, sql) {
 }
 
 // --- DuckDB: EXPLAIN (FORMAT JSON) ------------------------------------------------------
-function duckNode(p) {
+// p: one node of DuckDB's JSON plan.
+function duckNode(p: Record<string, any>): PlanNode {
   const info = p.extra_info || {}
   const n = node(p.name || p.operator_name || p.operator_type || '?', {
     rows: num(info['Estimated Cardinality'] ?? info['~Rows']),
@@ -269,7 +295,7 @@ function duckNode(p) {
   return n
 }
 
-async function duckExplain(d, sql, analyze) {
+async function duckExplain(d: Driver, sql: string, analyze: boolean): Promise<Plan> {
   const r = await d.execute(`explain ${analyze ? 'analyze ' : ''}(format json) ${strip(sql)}`, [], { raw: true }).catch(() => null)
   if (!r) return textExplain(d, `explain ${analyze ? 'analyze ' : ''}${strip(sql)}`, analyze)
   const cell = r.rows.at(-1).at(-1)
@@ -280,7 +306,7 @@ async function duckExplain(d, sql, analyze) {
   return { root: duckNode(tree), raw: JSON.stringify(doc, null, 2), analyzed: !!analyze, totals: { execution: top.latency !== undefined ? top.latency * 1000 : undefined } }
 }
 
-async function explain(d, sql, { analyze = false } = {}) {
+async function explain(d: ExplainDriver, sql: string, { analyze = false }: { analyze?: boolean } = {}): Promise<Plan> {
   switch (d.dialect) {
     case 'postgres':
       return d.engine === 'cockroachdb' || d.engine === 'redshift'
@@ -309,7 +335,7 @@ async function explain(d, sql, { analyze = false } = {}) {
 }
 
 // Engines where ANALYZE exists (it runs the statement).
-const canAnalyze = (d) => ['postgres', 'mysql', 'mssql', 'duckdb', 'trino'].includes(d.dialect) && d.engine !== 'redshift'
+const canAnalyze = (d: ExplainDriver): boolean => ['postgres', 'mysql', 'mssql', 'duckdb', 'trino'].includes(d.dialect) && d.engine !== 'redshift'
   && !(d.dialect === 'mysql' && d.flavor === 'starrocks')
 
-module.exports = { explain, canAnalyze, textTree }
+export { explain, canAnalyze, textTree }

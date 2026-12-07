@@ -13,13 +13,64 @@
 // url, extra) and `ignored` lists the parameters Graphite has no field for.
 // Credentials never stay inside a stored URL: they move to user/password,
 // which the form saves encrypted.
-import { engineOf } from './engines.mts'
+import { engineOf, type EngineId } from './engines.mts'
+
+/** Connection form fields filled from a URL. */
+export interface ConnFields {
+  host?: string
+  port?: string
+  user?: string
+  password?: string
+  database?: string
+  ssl?: boolean
+  sslMode?: 'require' | 'verify-ca' | 'verify-full'
+  sslCa?: string
+  sslCert?: string
+  sslKey?: string
+  file?: string
+  url?: string
+  /** Fields of engines with their own form (MongoDB, SurrealDB, Snowflake). */
+  extra?: Record<string, string>
+}
+
+export interface ParsedConnection {
+  type: EngineId
+  fields: ConnFields
+  /** Parameters Graphite has no field for. */
+  ignored: string[]
+  /** The scheme names a family, not an engine (postgres://, mysql://…). */
+  generic?: boolean
+}
+
+/** A pt-BR source key and its params, for the UI to translate. */
+export interface I18nMessage {
+  key: string
+  params?: Record<string, unknown>
+}
+
+/** What parseConnectionUrl throws. */
+export type ConnUrlError = Error & { i18n: I18nMessage }
+
+interface QueryParams {
+  take(...names: string[]): string | undefined
+  rest(): string[]
+}
+
+interface UrlParts {
+  url: URL
+  host: string
+  port: string
+  user: string
+  password: string
+  path: string
+  q: QueryParams
+}
 
 // Error messages are pt-BR source keys; the UI translates them (e.i18n).
-const t = (key, params) => ({ key, params })
-const fail = (msg) => Object.assign(new Error(msg.key), { i18n: msg })
+const t = (key: string, params?: Record<string, unknown>): I18nMessage => ({ key, params })
+const fail = (msg: I18nMessage): ConnUrlError => Object.assign(new Error(msg.key), { i18n: msg })
 
-const SCHEMES = {
+const SCHEMES: Record<string, EngineId | undefined> = {
   postgres: 'postgres', postgresql: 'postgres', pgsql: 'postgres', pg: 'postgres',
   cockroachdb: 'cockroachdb', cockroach: 'cockroachdb', redshift: 'redshift', greengage: 'greengage',
   mysql: 'mysql', mysql2: 'mysql', mariadb: 'mariadb', tidb: 'tidb', starrocks: 'starrocks',
@@ -38,22 +89,22 @@ const SCHEMES = {
   duckdb: 'duckdb',
 }
 
-const dec = (s) => {
+const dec = (s: string) => {
   try {
     return decodeURIComponent(s)
   } catch {
     return s
   }
 }
-const truthy = (v) => /^(1|true|yes|on|required?)$/i.test(String(v))
+const truthy = (v: unknown) => /^(1|true|yes|on|required?)$/i.test(String(v))
 
 // Remembers which query parameters were used, to report the rest.
-function params(search) {
-  const map = new Map()
+function params(search: string): QueryParams {
+  const map = new Map<string, { name: string; value: string }>()
   for (const [k, v] of new URLSearchParams(search)) map.set(k.toLowerCase(), { name: k, value: v })
-  const used = new Set()
+  const used = new Set<string>()
   return {
-    take(...names) {
+    take(...names: string[]) {
       for (const n of names) {
         const p = map.get(n.toLowerCase())
         if (p) {
@@ -68,8 +119,8 @@ function params(search) {
 }
 
 // postgres://u:p@h:5432/db → its parts (any scheme, IPv6 hosts in brackets).
-function split(text) {
-  let u
+function split(text: string): UrlParts {
+  let u: URL
   try {
     u = new URL(text)
   } catch {
@@ -89,7 +140,7 @@ function split(text) {
 // --- TLS parameters ------------------------------------------------------------
 
 // libpq sslmode → { ssl, sslMode }.
-function pgTls(q, f) {
+function pgTls(q: QueryParams, f: ConnFields): void {
   const mode = q.take('sslmode')
   if (mode != null) {
     const m = mode.toLowerCase()
@@ -102,7 +153,7 @@ function pgTls(q, f) {
 }
 
 // MySQL ssl-mode / ssl / tls (Go driver) → { ssl, sslMode }.
-function myTls(q, f) {
+function myTls(q: QueryParams, f: ConnFields): void {
   const mode = q.take('ssl-mode', 'sslmode', 'ssl_mode')
   if (mode != null) {
     const m = mode.toUpperCase().replace(/-/g, '_')
@@ -124,7 +175,7 @@ function myTls(q, f) {
   files(q, f, ['ssl-ca', 'sslca', 'ssl_ca', 'sslcert'], ['ssl-cert', 'ssl_cert'], ['ssl-key', 'sslkey', 'ssl_key'])
 }
 
-function files(q, f, ca, cert, key) {
+function files(q: QueryParams, f: ConnFields, ca: string[], cert: string[], key: string[]): void {
   const c = q.take(...ca)
   if (c && c !== 'system') f.sslCa = c
   const ce = q.take(...cert)
@@ -135,8 +186,8 @@ function files(q, f, ca, cert, key) {
 
 // --- per family -------------------------------------------------------------------
 
-function server(type, p, extra = () => {}) {
-  const f = {}
+function server(type: EngineId, p: UrlParts, extra: (f: ConnFields, q: QueryParams) => void = () => {}): ParsedConnection {
+  const f: ConnFields = {}
   if (p.host) f.host = p.host
   if (p.port) f.port = p.port
   const user = p.user || p.q.take('user', 'username')
@@ -150,11 +201,11 @@ function server(type, p, extra = () => {}) {
 
 // SQL Server: "sqlserver://host[\inst][:port];databaseName=db;user=u;password=p;encrypt=true"
 // or ADO.NET "Server=tcp:host,1433;Initial Catalog=db;User ID=u;Password=p;Encrypt=True".
-function mssqlPairs(pairs, base = {}) {
-  const f = { ...base }
-  const ignored = []
-  let encrypt
-  let trust
+function mssqlPairs(pairs: [string, string][], base: ConnFields = {}): ParsedConnection {
+  const f: ConnFields = { ...base }
+  const ignored: string[] = []
+  let encrypt: string | undefined
+  let trust: string | undefined
   for (const [rawK, v] of pairs) {
     const k = rawK.toLowerCase().replace(/\s+/g, '')
     if (['server', 'datasource', 'address', 'addr', 'networkaddress'].includes(k)) {
@@ -176,10 +227,10 @@ function mssqlPairs(pairs, base = {}) {
 }
 
 // "a=1;b={x;y};c='z'" → [[a,1],[b,x;y],[c,z]]: braces and quotes may hold the separator.
-function kv(s, sep) {
-  const parts = []
+function kv(s: string, sep: string): [string, string][] {
+  const parts: string[] = []
   let cur = ''
-  let close = null
+  let close: string | null = null
   for (const ch of s) {
     if (close) {
       if (ch === close) close = null
@@ -190,18 +241,18 @@ function kv(s, sep) {
     else cur += ch
   }
   parts.push(cur)
-  return parts.map((x) => x.trim()).filter(Boolean).map((x) => {
+  return parts.map((x) => x.trim()).filter(Boolean).map((x): [string, string] => {
     const i = x.indexOf('=')
     return i < 0 ? [x, ''] : [x.slice(0, i).trim(), x.slice(i + 1).trim().replace(/^\{(.*)\}$|^'(.*)'$|^"(.*)"$/, '$1$2$3')]
   })
 }
 
 // libpq: host=h port=5432 dbname=db user=u password='p q' sslmode=require
-function libpq(text) {
-  const pairs = [...text.matchAll(/(\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|(\S+))/g)].map((m) => [m[1], m[2] != null ? m[2].replace(/\\(.)/g, '$1') : m[3]])
-  const f = {}
+function libpq(text: string): ParsedConnection {
+  const pairs = [...text.matchAll(/(\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|(\S+))/g)].map((m): [string, string] => [m[1], m[2] != null ? m[2].replace(/\\(.)/g, '$1') : m[3]])
+  const f: ConnFields = {}
   const q = new URLSearchParams()
-  const ignored = []
+  const ignored: string[] = []
   for (const [k, v] of pairs) {
     const key = k.toLowerCase()
     if (key === 'host' || key === 'hostaddr') f.host = v
@@ -218,10 +269,10 @@ function libpq(text) {
 }
 
 // jdbc:oracle:thin:[user/pass]@[//]host[:port][/service | :SID]
-function oracleThin(rest) {
+function oracleThin(rest: string): ParsedConnection {
   const m = /^thin:(?:([^/@]*)\/([^@]*))?@(?:(tcps?):\/\/|\/\/)?([^:/]+)(?::(\d+))?(?:[/:](.+))?$/i.exec(rest)
   if (!m) throw fail(t('Formato JDBC do Oracle não reconhecido. Use host:porta/serviço.'))
-  const f = { host: m[4] }
+  const f: ConnFields = { host: m[4] }
   if (m[1]) f.user = m[1]
   if (m[2]) f.password = m[2]
   if (m[5]) f.port = m[5]
@@ -230,7 +281,7 @@ function oracleThin(rest) {
   return { type: 'oracle', fields: f, ignored: [] }
 }
 
-function filePath(text) {
+function filePath(text: string): string {
   // sqlite:///abs/path, sqlite:relative.db, file:///abs/path, file:/abs/path
   const rest = text.replace(/^[a-z0-9]+:/i, '').replace(/\?.*$/, '')
   return dec(rest.startsWith('//') ? rest.replace(/^\/\/[^/]*/, '') : rest)
@@ -238,7 +289,7 @@ function filePath(text) {
 
 // Pick the engine within a family: the one selected in the form if it's the
 // same family, else a host hint (Redshift, CockroachDB Cloud, TiDB Cloud).
-function refine(r, currentType) {
+function refine(r: ParsedConnection, currentType: string | null | undefined): ParsedConnection {
   const fam = engineOf(r.type)?.family
   const host = (r.fields.host || '').toLowerCase()
   if (fam === 'postgres') {
@@ -251,7 +302,7 @@ function refine(r, currentType) {
   return r
 }
 
-export function parseConnectionUrl(input, currentType) {
+export function parseConnectionUrl(input: string | null | undefined, currentType?: string | null): ParsedConnection {
   let text = String(input || '').trim().replace(/^(['"])(.*)\1$/, '$2')
   if (!text) throw fail(t('Cole uma URL de conexão.'))
   // DATABASE_URL=postgres://… copied from a .env file.
@@ -278,7 +329,7 @@ export function parseConnectionUrl(input, currentType) {
   if (type === undefined) throw fail(t('Esquema "{scheme}" não reconhecido.', { scheme: full }))
 
   const generic = ['postgres', 'postgresql', 'pgsql', 'pg', 'mysql', 'mysql2'].includes(base)
-  let r
+  let r: ParsedConnection
   switch (type) {
     case 'sqlite':
     case 'duckdb': {
@@ -355,9 +406,9 @@ export function parseConnectionUrl(input, currentType) {
   return refine({ ...r, generic }, currentType)
 }
 
-function mongoUrl(text) {
+function mongoUrl(text: string): ParsedConnection {
   const p = split(text)
-  const f = {}
+  const f: ConnFields = {}
   // Keep host list, path and options; credentials go to the encrypted fields.
   const u = new URL(text)
   u.username = ''
@@ -367,20 +418,20 @@ function mongoUrl(text) {
   return { type: 'mongodb', fields: { ...f, extra }, ignored: [] }
 }
 
-function libsqlUrl(text) {
+function libsqlUrl(text: string): ParsedConnection {
   const u = new URL(text)
   const token = u.searchParams.get('authToken') || u.searchParams.get('authtoken') || dec(u.password)
   u.searchParams.delete('authToken')
   u.searchParams.delete('authtoken')
   u.username = ''
   u.password = ''
-  const f = { url: u.toString().replace(/\?$/, '').replace(/\/$/, '') }
+  const f: ConnFields = { url: u.toString().replace(/\?$/, '').replace(/\/$/, '') }
   if (token) f.password = token
   return { type: 'libsql', fields: f, ignored: [] }
 }
 
 // ws://root:root@host:8000/rpc?ns=app&db=main (or …/ns/db)
-function surrealUrl(text) {
+function surrealUrl(text: string): ParsedConnection {
   const p = split(text.replace(/^surrealdb:/i, 'ws:'))
   const u = new URL(p.url.toString())
   const [ns, db] = p.path.replace(/^rpc\/?/, '').split('/').filter(Boolean)
@@ -390,13 +441,13 @@ function surrealUrl(text) {
     namespace: p.q.take('ns', 'namespace') || ns || '',
     database: p.q.take('db', 'database') || db || '',
   }
-  const f = { extra }
+  const f: ConnFields = { extra }
   if (p.password) f.password = p.password
   return { type: 'surrealdb', fields: f, ignored: p.q.rest() }
 }
 
 // SQLAlchemy: snowflake://user:token@account/db/schema?warehouse=wh&role=r
-function snowflakeUrl(text) {
+function snowflakeUrl(text: string): ParsedConnection {
   const p = split(text)
   const [db, schema] = p.path.split('/').filter(Boolean)
   const extra = {
@@ -406,7 +457,7 @@ function snowflakeUrl(text) {
     role: p.q.take('role') || '',
     database: [db, schema].filter(Boolean).join('.'),
   }
-  const f = { extra }
+  const f: ConnFields = { extra }
   if (p.password) f.password = p.password
   return { type: 'snowflake', fields: f, ignored: p.q.rest() }
 }

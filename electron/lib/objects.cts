@@ -8,22 +8,61 @@
 //
 // kind: 'function' | 'procedure' | 'trigger' | 'sequence' | 'matview' | 'type'
 //     | 'event' | 'package' | 'macro' | 'view'
-const { rowsOf } = require('./sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import { rowsOf } from './sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver } from '../drivers/types.cts'
+
+/** A database object as the sidebar lists it. */
+export interface DbObject {
+  kind: string
+  name: string
+  schema?: string | null
+  table?: string
+  detail?: string
+  args?: string
+}
+
+/** An object whose code may mention a name, before the whole-word check. */
+interface UsageRow {
+  kind: string
+  name: string
+  schema?: string | null
+  table?: string
+  code?: unknown
+  exact?: boolean
+  tbl?: string
+  [key: string]: any
+}
+
+/** An object that uses a name, with the first line that mentions it. */
+export interface Usage {
+  kind: string
+  name: string
+  schema?: string | null
+  table?: string
+  line: string
+  [key: string]: any
+}
+
+interface Reader {
+  list(d: Driver, schema?: string | null): Promise<DbObject[]>
+  source(d: Driver, o: DbObject): Promise<string>
+  usages(d: Driver, schema: string | null | undefined, name: string): Promise<UsageRow[]>
+}
 
 const KINDS = ['matview', 'function', 'procedure', 'macro', 'package', 'trigger', 'sequence', 'type', 'event']
 
 // Families that have a reader; the rest answer an empty list.
-const supported = (d) => ['postgres', 'mysql', 'sqlite', 'mssql', 'oracle', 'duckdb', 'firebird'].includes(d.dialect)
+const supported = (d: Driver): boolean => ['postgres', 'mysql', 'sqlite', 'mssql', 'oracle', 'duckdb', 'firebird'].includes(d.dialect)
 
-const lit = (s) => `'${String(s).replace(/'/g, "''")}'`
+const lit = (s: unknown): string => `'${String(s).replace(/'/g, "''")}'`
 
 // --- PostgreSQL family --------------------------------------------------------------
-const pg = {
+const pg: Reader = {
   async list(d, schema) {
-    const out = []
+    const out: DbObject[] = []
     // Objects that belong to an extension (pgcrypto, postgis…) are not the user's.
-    const notExt = (oid) => `not exists (select 1 from pg_depend dep where dep.objid = ${oid} and dep.deptype = 'e')`
+    const notExt = (oid: string) => `not exists (select 1 from pg_depend dep where dep.objid = ${oid} and dep.deptype = 'e')`
     const fns = await rowsOf(d,
       `select p.proname as name, pg_get_function_identity_arguments(p.oid) as args,
               case p.prokind when 'p' then 'procedure' else 'function' end as kind,
@@ -58,8 +97,8 @@ const pg = {
   },
 
   async source(d, o) {
-    const one = async (sql, params) => (await rowsOf(d, sql, params))[0]
-    const q = (s) => d.qualified(o.name, s)
+    const one = async (sql: string, params: unknown[]) => (await rowsOf(d, sql, params))[0]
+    const q = (s: string | null | undefined) => d.qualified(o.name, s)
     switch (o.kind) {
       case 'function':
       case 'procedure': {
@@ -125,7 +164,7 @@ const pg = {
 
   async usages(d, schema, name) {
     const like = `%${name}%`
-    return rowsOf(d,
+    return rowsOf<UsageRow>(d,
       `select 'view' as kind, schemaname as schema, viewname as name, null as args, definition as code from pg_views
          where schemaname not in ('pg_catalog', 'information_schema') and definition ilike $1
        union all
@@ -140,9 +179,9 @@ const pg = {
 }
 
 // --- MySQL family -----------------------------------------------------------------
-const my = {
+const my: Reader = {
   async list(d) {
-    const out = []
+    const out: DbObject[] = []
     const rt = await rowsOf(d,
       `select routine_name as name, lower(routine_type) as kind, dtd_identifier as result
        from information_schema.routines where routine_schema = database() order by routine_type, routine_name`).catch(() => [])
@@ -164,11 +203,11 @@ const my = {
   },
 
   async source(d, o) {
-    const what = { function: 'FUNCTION', procedure: 'PROCEDURE', trigger: 'TRIGGER', event: 'EVENT', view: 'VIEW', sequence: 'SEQUENCE' }[o.kind]
+    const what = ({ function: 'FUNCTION', procedure: 'PROCEDURE', trigger: 'TRIGGER', event: 'EVENT', view: 'VIEW', sequence: 'SEQUENCE' } as Record<string, string>)[o.kind]
     if (!what) return ''
     const r = await d.execute(`show create ${what.toLowerCase()} ${d.qualified(o.name, o.schema)}`)
     // "Create Function", "Create View"…; triggers answer "SQL Original Statement".
-    const i = r.fields?.findIndex((f) => /^create |original statement/i.test(f) && !/client|collation/i.test(f))
+    const i = r.fields?.findIndex((f: string) => /^create |original statement/i.test(f) && !/client|collation/i.test(f))
     if (r.rows?.[0] && i >= 0 && r.rows[0][i]) return `${r.rows[0][i]};`
     // Without the privileges SHOW CREATE leaves the body out: use the catalog.
     if (o.kind === 'function' || o.kind === 'procedure') {
@@ -180,7 +219,7 @@ const my = {
 
   async usages(d, schema, name) {
     const like = `%${name}%`
-    return rowsOf(d,
+    return rowsOf<UsageRow>(d,
       `select 'view' as kind, table_schema as \`schema\`, table_name as name, view_definition as code from information_schema.views
          where table_schema = database() and view_definition like ?
        union all
@@ -194,7 +233,7 @@ const my = {
 }
 
 // --- SQLite / LibSQL ----------------------------------------------------------------
-const lite = {
+const lite: Reader = {
   async list(d) {
     const rows = await rowsOf(d, `select name, tbl_name as tbl from sqlite_master where type = 'trigger' order by tbl_name, name`)
     return rows.map((r) => ({ kind: 'trigger', name: r.name, schema: null, table: r.tbl, detail: r.tbl }))
@@ -204,15 +243,15 @@ const lite = {
     return r?.sql ? r.sql + ';' : ''
   },
   async usages(d, schema, name) {
-    const rows = await rowsOf(d, `select type as kind, name, tbl_name as tbl, sql as code from sqlite_master where sql like ? and name <> ?`, [`%${name}%`, name])
+    const rows = await rowsOf<UsageRow>(d, `select type as kind, name, tbl_name as tbl, sql as code from sqlite_master where sql like ? and name <> ?`, [`%${name}%`, name])
     // A table that mentions the name references it with a foreign key.
     return rows.filter((r) => r.kind !== 'index').map((r) => ({ ...r, schema: null, table: r.kind === 'trigger' ? r.tbl : undefined }))
   },
 }
 
 // --- SQL Server ---------------------------------------------------------------------
-const MS_KIND = { P: 'procedure', FN: 'function', IF: 'function', TF: 'function', FS: 'function', TR: 'trigger', SO: 'sequence', V: 'view' }
-const ms = {
+const MS_KIND: Record<string, string> = { P: 'procedure', FN: 'function', IF: 'function', TF: 'function', FS: 'function', TR: 'trigger', SO: 'sequence', V: 'view' }
+const ms: Reader = {
   async list(d) {
     const rows = await rowsOf(d,
       `select o.name, s.name as sch, rtrim(o.type) as type, object_name(o.parent_object_id) as parent
@@ -263,9 +302,9 @@ const ms = {
 }
 
 // --- Oracle -------------------------------------------------------------------------
-const ORA_KIND = { FUNCTION: 'function', PROCEDURE: 'procedure', PACKAGE: 'package', TRIGGER: 'trigger', SEQUENCE: 'sequence', 'MATERIALIZED VIEW': 'matview', TYPE: 'type', VIEW: 'view' }
+const ORA_KIND: Record<string, string> = { FUNCTION: 'function', PROCEDURE: 'procedure', PACKAGE: 'package', TRIGGER: 'trigger', SEQUENCE: 'sequence', 'MATERIALIZED VIEW': 'matview', TYPE: 'type', VIEW: 'view' }
 const ORA_TYPE = Object.fromEntries(Object.entries(ORA_KIND).map(([k, v]) => [v, k]))
-const ora = {
+const ora: Reader = {
   async list(d, schema) {
     const owner = schema ?? (await d.currentSchema())
     const rows = await rowsOf(d,
@@ -306,10 +345,10 @@ const ora = {
 }
 
 // --- DuckDB -------------------------------------------------------------------------
-const duck = {
+const duck: Reader = {
   async list(d, schema) {
     const s = schema ?? (await d.currentSchema())
-    const out = []
+    const out: DbObject[] = []
     const macros = await rowsOf(d,
       `select function_name as name, function_type as ft, list_aggr(parameters, 'string_agg', ', ') as args
        from duckdb_functions() where database_name = current_database() and schema_name = ? and not internal
@@ -345,16 +384,16 @@ const duck = {
   },
   async usages(d, schema, name) {
     const like = `%${name}%`
-    const views = await rowsOf(d, `select 'view' as kind, schema_name as schema, view_name as name, sql as code from duckdb_views() where not internal and sql ilike ?`, [like]).catch(() => [])
-    const macros = await rowsOf(d, `select 'macro' as kind, schema_name as schema, function_name as name, macro_definition as code from duckdb_functions() where not internal and macro_definition ilike ?`, [like]).catch(() => [])
+    const views = await rowsOf<UsageRow>(d, `select 'view' as kind, schema_name as schema, view_name as name, sql as code from duckdb_views() where not internal and sql ilike ?`, [like]).catch(() => [])
+    const macros = await rowsOf<UsageRow>(d, `select 'macro' as kind, schema_name as schema, function_name as name, macro_definition as code from duckdb_functions() where not internal and macro_definition ilike ?`, [like]).catch(() => [])
     return [...views, ...macros]
   },
 }
 
 // --- Firebird -----------------------------------------------------------------------
-const fb = {
+const fb: Reader = {
   async list(d) {
-    const out = []
+    const out: DbObject[] = []
     const procs = await rowsOf(d, `select trim(rdb$procedure_name) as name from rdb$procedures where coalesce(rdb$system_flag, 0) = 0 and rdb$package_name is null order by 1`).catch(() => [])
     for (const x of procs) out.push({ kind: 'procedure', name: x.name, schema: null })
     const fns = await rowsOf(d, `select trim(rdb$function_name) as name from rdb$functions where coalesce(rdb$system_flag, 0) = 0 and rdb$package_name is null order by 1`).catch(() => [])
@@ -366,11 +405,11 @@ const fb = {
     return out
   },
   async source(d, o) {
-    const src = {
+    const src = ({
       procedure: ['rdb$procedure_source', 'rdb$procedures', 'rdb$procedure_name'],
       function: ['rdb$function_source', 'rdb$functions', 'rdb$function_name'],
       trigger: ['rdb$trigger_source', 'rdb$triggers', 'rdb$trigger_name'],
-    }[o.kind]
+    } as Record<string, string[]>)[o.kind]
     if (o.kind === 'sequence') return `CREATE SEQUENCE ${d.quote(o.name)};`
     if (!src) return ''
     const r = (await rowsOf(d, `select cast(${src[0]} as varchar(32000)) as body from ${src[1]} where trim(${src[2]}) = ?`, [o.name]))[0]
@@ -381,21 +420,21 @@ const fb = {
   async usages(d, schema, name) {
     const rows = await rowsOf(d,
       `select distinct trim(rdb$dependent_name) as name, rdb$dependent_type as t from rdb$dependencies where trim(rdb$depended_on_name) = ?`, [String(name).toUpperCase()]).catch(() => [])
-    const kind = { 1: 'view', 2: 'trigger', 5: 'procedure', 15: 'function' }
+    const kind: Record<number, string> = { 1: 'view', 2: 'trigger', 5: 'procedure', 15: 'function' }
     return rows.map((r) => ({ kind: kind[r.t] || 'view', name: r.name, schema: null, exact: true }))
   },
 }
 
-const READERS = { postgres: pg, mysql: my, sqlite: lite, mssql: ms, oracle: ora, duckdb: duck, firebird: fb }
+const READERS: Record<string, Reader> = { postgres: pg, mysql: my, sqlite: lite, mssql: ms, oracle: ora, duckdb: duck, firebird: fb }
 
-async function list(d, schema) {
+export async function list(d: Driver, schema?: string | null): Promise<DbObject[]> {
   const r = READERS[d.dialect]
   if (!r) return []
   const items = await r.list(d, schema)
   return items.filter((x) => x.kind).sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind))
 }
 
-async function source(d, obj) {
+export async function source(d: Driver, obj: DbObject): Promise<string> {
   const r = READERS[d.dialect]
   if (!r) return ''
   return r.source(d, obj)
@@ -403,13 +442,13 @@ async function source(d, obj) {
 
 // Whole-word match, so `order` doesn't hit `order_items` (text search
 // finds candidates; exact dependency lists come back already precise).
-function mentions(code, name) {
+export function mentions(code: unknown, name: string): boolean {
   if (code == null) return false
   const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return new RegExp(`(^|[^\\w$])["\`\\[]?${esc}["\`\\]]?($|[^\\w$])`, 'i').test(String(code))
 }
 
-async function usages(d, schema, name) {
+export async function usages(d: Driver, schema: string | null | undefined, name: string): Promise<Usage[]> {
   const r = READERS[d.dialect]
   if (!r) return []
   const rows = await r.usages(d, schema, name)
@@ -419,10 +458,10 @@ async function usages(d, schema, name) {
 }
 
 // The first line of the code that mentions the name, as a preview.
-function firstLine(code, name) {
+function firstLine(code: unknown, name: string): string {
   if (!code) return ''
   const line = String(code).split('\n').find((l) => mentions(l, name))
   return (line || '').trim().slice(0, 160)
 }
 
-module.exports = { list, source, usages, mentions, supported, KINDS }
+export { supported, KINDS }

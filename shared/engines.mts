@@ -35,7 +35,78 @@
 // password/database/ssl, 'file' = a local file, 'url' = URL + auth token).
 // status: 'stable' (tested against a real server) or 'beta' (best effort).
 
-const BASE = {
+export type EngineId =
+  | 'mysql' | 'mariadb' | 'tidb' | 'starrocks'
+  | 'postgres' | 'cockroachdb' | 'redshift' | 'greengage'
+  | 'sqlserver' | 'oracle' | 'firebird' | 'clickhouse' | 'trino' | 'snowflake' | 'bigquery'
+  | 'mongodb' | 'redis' | 'cassandra' | 'scylladb' | 'dynamodb' | 'surrealdb'
+  | 'sqlite' | 'duckdb' | 'libsql'
+
+export type EngineFamily =
+  | 'mysql' | 'postgres' | 'sqlite' | 'mssql' | 'oracle' | 'clickhouse' | 'trino' | 'firebird'
+  | 'duckdb' | 'snowflake' | 'bigquery' | 'mongo' | 'redis' | 'cql' | 'partiql' | 'surql'
+
+/** What an engine supports (see the caps list above). */
+export interface Caps {
+  ssl: boolean
+  sql: boolean
+  transactions: boolean
+  manualMode: boolean
+  savepoints: boolean
+  schemas: 'schema' | 'database' | null
+  backup: boolean
+  restore: boolean
+  er: boolean
+  aiReadOnly: boolean
+  cursors: boolean
+  edit?: boolean
+  editKeys?: boolean
+  /** Always set on an engine's caps; absent from capsOf()'s fallback for unknown ids. */
+  ssh?: boolean
+}
+
+export interface EngineCaps extends Caps {
+  ssh: boolean
+}
+
+/** An input of an engine's own connection form. */
+export interface FormInput {
+  key: string
+  type?: 'text' | 'secret' | 'file'
+  optional?: boolean
+  wide?: boolean
+  placeholder?: string
+  /** File extensions for type 'file'. */
+  exts?: string[]
+}
+
+export interface EngineFilter {
+  label: string
+  placeholder: string
+}
+
+export interface Engine {
+  id: EngineId
+  label: string
+  family: EngineFamily
+  fields: 'server' | 'file' | 'url'
+  /** Default port ('' when the engine has none). */
+  port: string
+  /** Default user. */
+  user: string
+  /** TLS on by default in a new connection. */
+  ssl: boolean
+  status: 'stable' | 'beta'
+  form?: FormInput[]
+  filter?: EngineFilter
+  /** File extensions for fields 'file'. */
+  exts?: string[]
+  caps: EngineCaps
+}
+
+type EngineExtra = Partial<Omit<Engine, 'id' | 'label' | 'family' | 'caps'>> & { caps?: Partial<Caps> }
+
+const BASE: Caps = {
   ssl: true,
   sql: true,
   transactions: true,
@@ -49,8 +120,8 @@ const BASE = {
   cursors: false,
 }
 
-const engine = (id, label, family, extra = {}) => {
-  const e = {
+const engine = (id: EngineId, label: string, family: EngineFamily, extra: EngineExtra = {}): Engine => {
+  const e: Omit<Engine, 'caps'> & { caps: Caps } = {
     id,
     label,
     family,
@@ -65,14 +136,14 @@ const engine = (id, label, family, extra = {}) => {
   // SSH tunnel: engines reached at a host and port (and MongoDB's URL); not
   // files, nor the cloud APIs (Snowflake, BigQuery, DynamoDB) and URL engines.
   e.caps.ssh ??= (e.fields === 'server' && !e.form) || family === 'mongo'
-  return e
+  return e as Engine // caps.ssh is set just above
 }
 
-const PG = { schemas: 'schema', savepoints: true, backup: true, cursors: true }
-const NOSQL = { sql: false, transactions: false, manualMode: false, aiReadOnly: false, er: false, restore: false }
-const MY = { schemas: 'database', backup: true }
+const PG: Partial<Caps> = { schemas: 'schema', savepoints: true, backup: true, cursors: true }
+const NOSQL: Partial<Caps> = { sql: false, transactions: false, manualMode: false, aiReadOnly: false, er: false, restore: false }
+const MY: Partial<Caps> = { schemas: 'database', backup: true }
 
-export const ENGINES = [
+export const ENGINES: Engine[] = [
   engine('mysql', 'MySQL', 'mysql', { port: '3306', caps: MY }),
   engine('mariadb', 'MariaDB', 'mysql', { port: '3306', caps: MY }),
   // TiDB accepts READ ONLY transactions but doesn't enforce them.
@@ -176,10 +247,10 @@ export const ENGINES = [
   engine('libsql', 'LibSQL / Turso', 'sqlite', { fields: 'url', caps: { manualMode: false } }),
 ]
 
-const BY_ID = new Map(ENGINES.map((e) => [e.id, e]))
+const BY_ID = new Map<string | null | undefined, Engine>(ENGINES.map((e) => [e.id, e]))
 
-export function engineOf(id) {
+export function engineOf(id: string | null | undefined): Engine | null {
   return BY_ID.get(id) || null
 }
 
-export const capsOf = (id) => engineOf(id)?.caps || { ...BASE }
+export const capsOf = (id: string | null | undefined): Caps => engineOf(id)?.caps || { ...BASE }

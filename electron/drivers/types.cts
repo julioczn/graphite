@@ -100,37 +100,11 @@ export interface IndexInfo {
   [key: string]: any
 }
 
-export interface ErColumn {
-  name: string
-  type: string
-  nullable: boolean
-  primary: boolean
-  [key: string]: any
-}
-
-export interface ErTable {
-  name: string
-  kind: 'table' | 'view' | string
-  columns: ErColumn[]
-  [key: string]: any
-}
-
-export interface ErRelation {
-  name?: string
-  table: string
-  columns: string[]
-  refSchema?: string | null
-  refTable: string
-  refColumns: string[]
-  [key: string]: any
-}
-
-export interface ErModel {
-  schema: string | null | undefined
-  tables: ErTable[]
-  relations: ErRelation[]
-  [key: string]: any
-}
+// ER model as built by erFrom() in electron/lib/sql.cts — the shape the
+// renderer (ErTab) and schema compare read.
+export type { ErFromModel as ErModel, ErFromTable as ErTable, ErFromRelation as ErRelation } from '../lib/sql.cts'
+import type { ErFromModel } from '../lib/sql.cts'
+import type { TxSql } from '../lib/session.cts'
 
 /** Table name → column names, for autocomplete. */
 export type SchemaMap = Record<string, string[]>
@@ -162,13 +136,22 @@ export interface Driver {
   listIndexes(table: string, schema?: string | null): Promise<IndexInfo[]>
   schemaMap(): Promise<SchemaMap>
   createScript(table: string, schema?: string | null): Promise<string>
-  erModel?(schema?: string | null): Promise<ErModel>
+  erModel?(schema?: string | null): Promise<ErFromModel>
 
   execute(sql: string, params?: unknown[], opts?: ExecOptions): Promise<ExecResult>
-  stream(sql: string, opts?: StreamOptions): AsyncIterable<RowsResult>
+  stream(sql: string, opts?: StreamOptions): AsyncGenerator<RowsResult>
   transaction?<T>(fn: () => Promise<T>): Promise<T>
-  readOnly?<T>(fn: () => Promise<T>): Promise<T>
+  /** Runs fn where the database refuses writes, with an optional statement timeout. */
+  readOnly?<T>(fn: () => Promise<T>, timeoutMs?: number): Promise<T>
   beginSnapshot?(): Promise<void>
+  /** Opens a transaction when BEGIN isn't plain SQL (Firebird, Oracle). */
+  beginTx?(): Promise<void>
+  /** Transaction statements, when they differ from BEGIN/COMMIT/ROLLBACK. */
+  txSql?: Partial<TxSql>
+  /** Column list for SELECTs that need it spelled out (SQL Server, Firebird). */
+  selectList?(table: string, schema?: string | null): Promise<string>
+  /** MySQL family: 'mysql' | 'mariadb' | 'tidb'… */
+  flavor?: string
 
   // Optional capabilities some drivers add (NoSQL grids, paging, streaming a table).
   query?(...args: any[]): Promise<any>
@@ -176,7 +159,7 @@ export interface Driver {
   run?(...args: any[]): Promise<any>
   page?(...args: any[]): Promise<any>
   applyChanges?(...args: any[]): Promise<any>
-  streamTable?(...args: any[]): AsyncIterable<RowsResult>
+  streamTable?(...args: any[]): AsyncGenerator<RowsResult>
 
   [key: string]: any
 }

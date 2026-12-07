@@ -1,8 +1,8 @@
 // Builds a small demo SQLite database on first run so there is always
 // something to explore (ships a demo.db for the same reason).
-const fs = require("node:fs");
-const path = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const FIRST = [
   "Ana",
@@ -44,7 +44,8 @@ const CITIES = [
   "Salvador",
   "Manaus",
 ];
-const PRODUCTS = [
+// name, category, price
+const PRODUCTS: [string, string, number][] = [
   ["Teclado mecânico", "Periféricos", 459.9],
   ["Mouse sem fio", "Periféricos", 129.9],
   ['Monitor 27"', "Monitores", 1899.0],
@@ -60,7 +61,7 @@ const PRODUCTS = [
 ];
 const STATUS = ["pendente", "pago", "enviado", "entregue", "cancelado"];
 
-function ensureDemo(dir) {
+function ensureDemo(dir: string): string {
   const file = path.join(dir, "demo.sqlite");
   if (fs.existsSync(file)) return file;
   fs.mkdirSync(dir, { recursive: true });
@@ -68,7 +69,7 @@ function ensureDemo(dir) {
   let seed = 42;
   const rand = () =>
     (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  const pick = (a) => a[Math.floor(rand() * a.length)];
+  const pick = <T,>(a: readonly T[]): T => a[Math.floor(rand() * a.length)];
 
   db.exec(`
     create table customers (
@@ -157,4 +158,4 @@ function ensureDemo(dir) {
   return file;
 }
 
-module.exports = { ensureDemo };
+export { ensureDemo };

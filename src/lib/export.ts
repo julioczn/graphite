@@ -2,13 +2,13 @@ import { bridge } from './api'
 import { toast } from './store'
 import { t } from './i18n'
 
-function csvCell(v) {
+function csvCell(v: unknown) {
   if (v === null || v === undefined) return ''
   const s = String(v)
   return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-export async function exportRows(fields, rows, format, baseName) {
+export async function exportRows(fields: string[], rows: unknown[][], format: 'csv' | 'json', baseName: string) {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
   const name = `${baseName.replace(/[^\w.-]+/g, '_')}_${stamp}.${format}`
   const content = format === 'csv'

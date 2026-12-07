@@ -9,10 +9,41 @@
 //     DELETE) fails instead of running.
 // Approved writes run in one transaction, so a failing statement undoes the
 // earlier ones (except MySQL DDL, which commits implicitly).
-const { splitStatements, commandOf } = require('./sql.cjs')
-const { t } = require('../../shared/i18n.mjs')
+import { splitStatements, commandOf } from './sql.cts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver, ExecResult, Row } from '../drivers/types.cts'
 
-const READ = {
+// Drivers may take a timeout in their own readOnly(); MySQL-family ones set `flavor`.
+type AiDriver = Driver & {
+  readOnly?<T>(fn: () => Promise<T>, timeoutMs?: number): Promise<T>
+  flavor?: string
+}
+
+/** One statement of the agent's SQL, as classify() sees it. */
+export interface ClassifiedStatement {
+  sql: string
+  command: string
+  read: boolean
+  why: string | null
+}
+
+/** What run() reports for each statement (or for a failure outside one). */
+export interface StatementResult {
+  sql?: string
+  command?: string
+  affected?: number
+  columns?: string[]
+  rows?: Row[]
+  truncated?: boolean
+  ms?: number
+  error?: string
+}
+
+export type RunResult =
+  | { needsApproval: true, statements: ClassifiedStatement[] }
+  | { results: StatementResult[], failed?: boolean, rolledBack?: boolean }
+
+const READ: Record<string, Set<string>> = {
   postgres: new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'EXPLAIN', 'SHOW']),
   mysql: new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'EXPLAIN', 'SHOW', 'DESCRIBE', 'DESC']),
   sqlite: new Set(['SELECT', 'WITH', 'VALUES', 'EXPLAIN', 'PRAGMA']),
@@ -36,9 +67,9 @@ const READ_TIMEOUT_MS = 30000
 
 // caps.aiReadOnly = false: the engine has no read-only mode we can rely on,
 // so nothing counts as a read and every statement needs approval.
-function classify(sql, dialect, caps) {
+function classify(sql: string, dialect: string, caps?: Record<string, any> | null): { statements: ClassifiedStatement[], read: boolean } {
   const guarded = caps?.aiReadOnly !== false
-  const statements = splitStatements(sql, dialect).map((st) => {
+  const statements = splitStatements(sql, dialect).map((st): ClassifiedStatement => {
     const command = commandOf(st.text)
     let read = READ[dialect]?.has(command) ?? false
     let why = read ? null : command ? t('{command} altera o banco ou não é reconhecido como leitura', { command }) : t('instrução não reconhecida')
@@ -65,7 +96,7 @@ function classify(sql, dialect, caps) {
 }
 
 // Run fn with the connection in a database-enforced read-only mode.
-async function readOnly(d, fn) {
+async function readOnly<T>(d: AiDriver, fn: () => Promise<T>): Promise<T> {
   // Drivers with their own mechanism (e.g. LibSQL's read transactions).
   if (typeof d.readOnly === 'function') return d.readOnly(fn, READ_TIMEOUT_MS)
   if (d.dialect === 'postgres') {
@@ -108,10 +139,10 @@ async function readOnly(d, fn) {
 }
 
 // Rough removal of string literals, so a keyword inside quotes doesn't count.
-const stripStrings = (sql) => sql.replace(/'(?:[^']|'')*'/g, "''")
+const stripStrings = (sql: string) => sql.replace(/'(?:[^']|'')*'/g, "''")
 
 // First `limit` rows of a row-returning statement without reading the rest.
-async function firstRows(d, sql, limit) {
+async function firstRows(d: Driver, sql: string, limit: number): Promise<ExecResult> {
   if (d.firstRows) return d.firstRows(sql, limit)
   if (d.dialect === 'mysql') {
     await d.execute(`set session sql_select_limit = ${limit}`)
@@ -122,7 +153,7 @@ async function firstRows(d, sql, limit) {
   return { fields: [], rows: [] }
 }
 
-function shape(st, r, maxRows, ms) {
+function shape(st: ClassifiedStatement, r: ExecResult, maxRows: number, ms: number): StatementResult {
   if (!r.fields) return { sql: st.sql, command: st.command, affected: r.affected, ms }
   const truncated = r.rows.length > maxRows
   return {
@@ -137,13 +168,13 @@ function shape(st, r, maxRows, ms) {
 
 // mode 'read': refuses (needsApproval) unless every statement is a read.
 // mode 'write': the caller already has the user's approval.
-async function run(d, sql, { mode = 'read', maxRows = 200 } = {}) {
+async function run(d: AiDriver, sql: string, { mode = 'read', maxRows = 200 }: { mode?: 'read' | 'write', maxRows?: number } = {}): Promise<RunResult> {
   const plan = classify(sql, d.dialect, d.caps)
   if (!plan.statements.length) throw new Error(t('Nenhuma instrução SQL'))
   if (mode === 'read' && !plan.read) return { needsApproval: true, statements: plan.statements }
   maxRows = Math.max(1, Math.min(Number(maxRows) || 200, 5000))
-  const results = []
-  const each = async (fetch) => {
+  const results: StatementResult[] = []
+  const each = async (fetch: (st: ClassifiedStatement) => Promise<ExecResult>) => {
     for (const st of plan.statements) {
       const t0 = performance.now()
       try {
@@ -161,7 +192,7 @@ async function run(d, sql, { mode = 'read', maxRows = 200 } = {}) {
     } else if (d.caps?.transactions === false) {
       await each((st) => d.execute(st.sql))
     } else {
-      await d.transaction(() => each((st) => d.execute(st.sql)))
+      await d.transaction!(() => each((st) => d.execute(st.sql)))
     }
   } catch (e) {
     // The failing statement is already in `results` with its error; a
@@ -172,4 +203,4 @@ async function run(d, sql, { mode = 'read', maxRows = 200 } = {}) {
   return { results }
 }
 
-module.exports = { classify, run, readOnly }
+export { classify, run, readOnly }

@@ -1,21 +1,22 @@
-<script setup>
+<script setup lang="ts">
 // Export whole tables (one file each) or the full result of a query.
-import { reactive, ref, computed, watch } from 'vue'
+import { reactive, ref, computed, watch, type PropType } from 'vue'
 import { bridge } from '../lib/api'
 import { startJob, toast, tableKey, useSession } from '../lib/store'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import { t } from '../lib/i18n'
+import type { TableRef } from '../../shared/ddl.mts'
 
 const sess = useSession()
 
 const props = defineProps({
-  tables: { type: Array, default: () => [] }, // preselected [{ name, schema }]
+  tables: { type: Array as PropType<TableRef[]>, default: () => [] }, // preselected [{ name, schema }]
   where: { type: String, default: '' },
   query: { type: String, default: '' }, // export this query instead of tables
   name: { type: String, default: 'resultado' },
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 
 const FORMATS = [
   { id: 'csv', label: 'CSV', ext: 'csv' },
@@ -25,7 +26,7 @@ const FORMATS = [
   ...(sess.connection?.caps?.sql === false ? [] : [{ id: 'sql', label: 'SQL INSERT', ext: 'sql' }]),
 ]
 const all = sess.tables.filter((t) => t.type === 'table' || t.type === 'view')
-const key = (t) => `${t.schema ?? ''}.${t.name}`
+const key = (t: TableRef) => `${t.schema ?? ''}.${t.name}`
 
 const form = reactive({
   format: 'csv',
@@ -58,7 +59,7 @@ async function chooseTarget() {
   const base = isQuery.value ? props.name : chosen.value[0]?.name || 'export'
   const target = await bridge.choosePath(many.value
     ? { mode: 'folder', title: t('Pasta de destino (um arquivo por tabela)') }
-    : { mode: 'save', title: t('Salvar exportação'), defaultName: `${base.replace(/[^\w.-]+/g, '_')}.${fmt.value.ext}`, filters: [{ name: fmt.value.label, extensions: [fmt.value.ext] }] })
+    : { mode: 'save', title: t('Salvar exportação'), defaultName: `${base.replace(/[^\w.-]+/g, '_')}.${fmt.value!.ext}`, filters: [{ name: fmt.value!.label, extensions: [fmt.value!.ext] }] })
   if (target) form.target = target
 }
 
@@ -83,7 +84,7 @@ async function start() {
   }
 }
 
-function setAllShown(on) {
+function setAllShown(on: boolean) {
   const keys = new Set(shown.value.map(key))
   form.selected = on ? [...new Set([...form.selected, ...keys])] : form.selected.filter((k) => !keys.has(k))
 }

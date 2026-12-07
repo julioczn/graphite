@@ -1,33 +1,57 @@
-<script setup>
+<script setup lang="ts">
 // Compare the rows of two tables (on this connection or another open one) by
 // key: same, different, only on one side. The result comes with a script
 // that makes the target equal to the source.
 import { reactive, ref, computed, watch } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { startJob, toast, tableKey, useSession, store, sessionLabel, newQueryTab, showSession, cancelJob } from '../lib/store'
+import type { Session, TableInfo } from '../lib/store'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
-const props = defineProps({ table: { type: Object, default: null } })
-const emit = defineEmits(['close'])
+/** A column as conn/listColumns lists it (only what this dialog reads). */
+interface ColumnInfo { name: string; primary?: boolean }
+
+/** What the compare/data job returns (electron/lib/compare.cts compareData). */
+interface DataCompareResult {
+  key: string[]
+  columns: string[]
+  fields: string[]
+  same: number
+  different: number
+  onlyInSource: number
+  onlyInTarget: number
+  rows: number
+  samples: {
+    different: { key: unknown[]; changes: { column: string; source: unknown; target: unknown }[] }[]
+    onlyInSource: unknown[][]
+    onlyInTarget: unknown[][]
+  }
+  script: string[]
+  scriptTruncated: boolean
+}
+
+const props = defineProps({ table: { type: Object as PropType<TableInfo | null>, default: null } })
+const emit = defineEmits<{ close: [] }>()
 const sess = useSession()
 
 const sqlSessions = computed(() => store.sessions.filter((x) => x.connection.caps?.sql !== false))
-const tablesOf = (s) => (s?.tables || []).filter((x) => x.type === 'table' || x.type === 'view')
+const tablesOf = (s: Session | null | undefined) => (s?.tables || []).filter((x) => x.type === 'table' || x.type === 'view')
 const first = props.table || tablesOf(sess)[0]
 const form = reactive({
   source: first ? tableKey(first, sess) : '',
   targetSId: sqlSessions.value.find((x) => x.key !== sess.key)?.key ?? sess.key,
   target: '',
-  key: [],
-  columns: [],
+  key: [] as string[],
+  columns: [] as string[],
 })
-const srcCols = ref([])
-const jobId = ref(null)
-const result = ref(null)
-const failed = ref(null)
-const tab = ref('different')
+const srcCols = ref<ColumnInfo[]>([])
+const jobId = ref<string | null>(null)
+const result = ref<DataCompareResult | null>(null)
+const failed = ref<string | null>(null)
+const tab = ref<'different' | 'onlyInSource' | 'onlyInTarget'>('different')
 
 const targetSess = computed(() => store.sessions.find((x) => x.key === form.targetSId))
 const srcTable = computed(() => tablesOf(sess).find((x) => tableKey(x, sess) === form.source))
@@ -36,7 +60,7 @@ const dstTable = computed(() => tablesOf(targetSess.value).find((x) => tableKey(
 // Same name on the other side by default (another table if comparing within one connection).
 watch(() => [form.source, form.targetSId], () => {
   const list = tablesOf(targetSess.value)
-  const isSelf = (x) => form.targetSId === sess.key && tableKey(x, sess) === form.source
+  const isSelf = (x: TableInfo) => form.targetSId === sess.key && tableKey(x, sess) === form.source
   const pick = list.find((x) => srcTable.value && x.name.toLowerCase() === srcTable.value.name.toLowerCase() && !isSelf(x)) || list.find((x) => !isSelf(x))
   form.target = pick ? tableKey(pick, targetSess.value) : ''
 }, { immediate: true })
@@ -62,8 +86,8 @@ async function start() {
   try {
     jobId.value = await startJob(sess, 'compare/data', {
       targetSId: form.targetSId,
-      source: { table: srcTable.value.name, schema: srcTable.value.schema ?? null },
-      target: { table: dstTable.value.name, schema: dstTable.value.schema ?? null },
+      source: { table: srcTable.value!.name, schema: srcTable.value!.schema ?? null },
+      target: { table: dstTable.value!.name, schema: dstTable.value!.schema ?? null },
       key: form.key, columns: form.columns,
     })
   } catch (e) {
@@ -77,15 +101,15 @@ function again() {
 }
 
 function openScript() {
-  const r = result.value
-  const ts = targetSess.value
+  const r = result.value!
+  const ts = targetSess.value!
   const head = `-- ${t('Sincroniza {target} com {source}', { target: form.target, source: `${sessionLabel(sess)} · ${form.source}` })}\n-- ${t('{n} instrução|{n} instruções', { n: r.script.length })}${r.scriptTruncated ? ` (${t('truncado')})` : ''}\n\n`
-  newQueryTab(ts, head + r.script.join('\n'), t('Sincronizar {name}', { name: dstTable.value.name }))
+  newQueryTab(ts, head + r.script.join('\n'), t('Sincronizar {name}', { name: dstTable.value!.name }))
   if (ts.key !== sess.key) showSession(ts.key)
   emit('close')
 }
-const show = (v) => (v === null || v === undefined ? 'NULL' : String(v))
-const toggle = (list, name) => (list.includes(name) ? list.splice(list.indexOf(name), 1) : list.push(name))
+const show = (v: unknown) => (v === null || v === undefined ? 'NULL' : String(v))
+const toggle = (list: string[], name: string) => (list.includes(name) ? list.splice(list.indexOf(name), 1) : list.push(name))
 </script>
 
 <template>

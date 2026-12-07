@@ -3,18 +3,19 @@
 // from the model (or from database rows it quotes) can never inject HTML.
 // Fenced code blocks are returned separately so the UI can add buttons.
 
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-function inline(s) {
+function inline(s: string) {
   return esc(s)
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
 }
 
-function textToHtml(text) {
-  const out = []
-  let list = null
+function textToHtml(text: string) {
+  const out: string[] = []
+  // (asserted: flush() resets it, which narrowing can't see)
+  let list = null as { tag: 'ul' | 'ol'; items: string[] } | null
   const flush = () => {
     if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`)
     list = null
@@ -28,7 +29,7 @@ function textToHtml(text) {
       const tag = ul ? 'ul' : 'ol'
       if (list?.tag !== tag) flush()
       list ||= { tag, items: [] }
-      list.items.push((ul || ol)[1])
+      list.items.push((ul || ol)![1])
       continue
     }
     flush()
@@ -40,13 +41,15 @@ function textToHtml(text) {
   return out.join('')
 }
 
+export type MarkdownBlock = { type: 'html'; html: string } | { type: 'code'; lang: string; code: string; open: boolean }
+
 // → [{ type: 'html', html } | { type: 'code', lang, code, open }]
 // `open` marks a code block still being streamed (no closing fence yet).
-export function renderMarkdown(text) {
-  const blocks = []
+export function renderMarkdown(text: string) {
+  const blocks: MarkdownBlock[] = []
   const re = /```([\w+-]*)[^\n]*\n([\s\S]*?)(```|$)/g
   let last = 0
-  let m
+  let m: RegExpExecArray | null
   while ((m = re.exec(text))) {
     if (m.index > last) blocks.push({ type: 'html', html: textToHtml(text.slice(last, m.index)) })
     blocks.push({ type: 'code', lang: (m[1] || '').toLowerCase(), code: m[2].replace(/\n$/, ''), open: m[3] !== '```' })

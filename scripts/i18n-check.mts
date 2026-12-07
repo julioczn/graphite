@@ -15,7 +15,7 @@ const args = process.argv.slice(2)
 const DIRS = ['src', 'electron', 'shared']
 const SKIP = /(^|\/)(locales|node_modules)\//
 
-function* files(dir) {
+function* files(dir: string): Generator<string> {
   for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
     const rel = path.join(dir, e.name)
     if (SKIP.test(rel + '/')) continue
@@ -26,10 +26,10 @@ function* files(dir) {
 
 // t('…') or tr('…') (alias where `t` is a loop variable) — keys must be plain literals (no ${}).
 const CALL = /(?<![\w$.])tr?\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`)/g
-const unescape = (s) => s.replace(/\\(.)/g, (_, c) => ({ n: '\n', t: '\t' }[c] ?? c))
+const unescape = (s: string) => s.replace(/\\(.)/g, (_, c: string) => ({ n: '\n', t: '\t' } as Record<string, string>)[c] ?? c)
 
-const used = new Map() // key -> [file:line]
-const problems = []
+const used = new Map<string, string[]>() // key -> [file:line]
+const problems: string[] = []
 for (const f of DIRS.flatMap((d) => [...files(d)])) {
   // Blank out comments (keeping offsets) so examples in them don't count.
   const src = fs.readFileSync(path.join(root, f), 'utf8')
@@ -41,19 +41,24 @@ for (const f of DIRS.flatMap((d) => [...files(d)])) {
     if (m[3] !== undefined && raw.includes('${')) { problems.push(`${f}:${line}  template literal with \${} as a key — use {params}`); continue }
     const key = unescape(raw)
     if (!used.has(key)) used.set(key, [])
-    used.get(key).push(`${f}:${line}`)
+    used.get(key)!.push(`${f}:${line}`)
   }
 }
 
-const placeholders = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',')
+const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',')
 const locales = fs.readdirSync(path.join(root, 'shared/locales')).filter((f) => f.endsWith('.mts'))
-const report = {}
+interface LocaleReport {
+  missing: string[]
+  unused: string[]
+  bad: string[]
+}
+const report: Record<string, LocaleReport> = {}
 for (const lf of locales) {
   const id = lf.replace(/\.mts$/, '')
-  const dict = (await import(pathToFileURL(path.join(root, 'shared/locales', lf)))).default
+  const dict: Record<string, unknown> = (await import(pathToFileURL(path.join(root, 'shared/locales', lf)).href)).default
   const missing = [...used.keys()].filter((k) => !(k in dict))
   const unused = Object.keys(dict).filter((k) => !used.has(k))
-  const bad = []
+  const bad: string[] = []
   for (const [k, v] of Object.entries(dict)) {
     if (typeof v !== 'string' || !v.trim()) bad.push(`${JSON.stringify(k)}: empty or not a string`)
     else if (placeholders(k) !== placeholders(v)) bad.push(`${JSON.stringify(k)}: placeholders {${placeholders(k)}} vs {${placeholders(v)}}`)
@@ -64,7 +69,7 @@ for (const lf of locales) {
 
 if (args[0] === '--missing') {
   const id = args[1]
-  console.log(JSON.stringify(Object.fromEntries(report[id].missing.map((k) => [k, used.get(k)[0]])), null, 2))
+  console.log(JSON.stringify(Object.fromEntries(report[id].missing.map((k) => [k, used.get(k)![0]])), null, 2))
   process.exit(0)
 }
 
@@ -73,7 +78,7 @@ for (const p of problems) console.log('✗', p)
 console.log(`${used.size} keys used in the code`)
 for (const [id, r] of Object.entries(report)) {
   console.log(`\n[${id}] missing ${r.missing.length} · unused ${r.unused.length} · invalid ${r.bad.length}`)
-  for (const k of r.missing.slice(0, 40)) console.log('  missing:', JSON.stringify(k), '←', used.get(k)[0])
+  for (const k of r.missing.slice(0, 40)) console.log('  missing:', JSON.stringify(k), '←', used.get(k)![0])
   if (r.missing.length > 40) console.log(`  … ${r.missing.length - 40} more`)
   for (const k of r.unused.slice(0, 20)) console.log('  unused:', JSON.stringify(k))
   for (const b of r.bad) console.log('  invalid:', b)

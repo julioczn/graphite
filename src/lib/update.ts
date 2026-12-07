@@ -3,7 +3,28 @@ import { reactive } from 'vue'
 import { toast } from './store'
 import { t } from './i18n'
 
-export const update = reactive({
+export type UpdateStatus = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
+
+/** The latest release (electron/updater.cts). */
+export interface UpdateRelease {
+  version: string
+  notes: string
+  url: string
+  publishedAt: string
+}
+
+export interface UpdateState {
+  status: UpdateStatus
+  current: string
+  latest: UpdateRelease | null
+  progress: { received: number; total: number } | null
+  error: string | null
+  auto: boolean
+  canInstall: boolean
+  dialog: boolean
+}
+
+export const update = reactive<UpdateState>({
   status: 'idle', // idle | checking | none | available | downloading | ready | installing | error
   current: '',
   latest: null,
@@ -15,16 +36,16 @@ export const update = reactive({
 })
 
 const api = () => window.graphite?.update
-const clean = (e) => e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-let announced = null
+const clean = (e: { message: string }) => e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+let announced: string | null | undefined = null
 
-function apply(s) {
+function apply(s: Partial<UpdateState>) {
   const was = update.status
   Object.assign(update, s)
   // Announce a new version once per version, when it first shows up.
   if (s.status === 'available' && was !== 'available' && announced !== s.latest?.version) {
     announced = s.latest?.version
-    toast(t('Nova versão disponível: {version}', { version: s.latest.version }), 'info', 12000, {
+    toast(t('Nova versão disponível: {version}', { version: s.latest!.version }), 'info', 12000, {
       label: t('Ver'),
       run: () => (update.dialog = true),
     })
@@ -38,7 +59,7 @@ export async function initUpdate() {
 }
 
 export const checkUpdate = () => api().check()
-export const setAutoUpdate = (on) => api().setAuto(on)
+export const setAutoUpdate = (on: boolean) => api().setAuto(on)
 export const openReleasePage = () => api().openPage()
 
 export async function downloadUpdate() {

@@ -1,15 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import type { PropType } from 'vue'
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, placeholder, Decoration, ViewPlugin,
 } from '@codemirror/view'
+import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { EditorState, EditorSelection, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
+import type { Extension } from '@codemirror/state'
 import { linter, lintGutter } from '@codemirror/lint'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { sql, schemaCompletionSource, PostgreSQL, MySQL, SQLite, MSSQL, PLSQL } from '@codemirror/lang-sql'
+import type { SQLDialect } from '@codemirror/lang-sql'
 import { syntaxHighlighting, syntaxTree, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language'
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippet, snippetCompletion } from '@codemirror/autocomplete'
+import type { CompletionContext } from '@codemirror/autocomplete'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
 import { splitStatements } from '../../shared/sql.mts'
@@ -20,24 +25,25 @@ import { activeWorkspace } from '../lib/workspaces'
 import { t, i18n } from '../lib/i18n'
 import { lintSql, formatSql, occurrences } from '../lib/sqlTools'
 import { editorPrefs } from '../lib/editorPrefs'
+import type { SchemaMap } from '../lib/store'
 
 const props = defineProps({
   modelValue: String,
   dialect: String,
-  schema: Object,
+  schema: Object as PropType<SchemaMap>,
   readOnly: Boolean,
 })
-const emit = defineEmits(['update:modelValue', 'run', 'runCurrent', 'save', 'explain'])
+const emit = defineEmits<{ 'update:modelValue': [value: string]; run: []; runCurrent: []; save: []; explain: [] }>()
 
-const host = ref(null)
-let view
+const host = ref<HTMLElement | null>(null)
+let view: EditorView | undefined
 const langConf = new Compartment()
 const placeholderConf = new Compartment()
 const vimConf = new Compartment()
 const lintConf = new Compartment()
 
 // Lint hints (lib/sqlTools.js): whole-table writes, = NULL, unknown tables…
-function lintExt() {
+function lintExt(): Extension {
   if (!editorPrefs.lint || props.readOnly) return []
   return [
     linter((v) => lintSql(v.state.doc.toString(), props.dialect, props.schema), { delay: 600 }),
@@ -46,8 +52,8 @@ function lintExt() {
 }
 
 // Vim bindings load on demand (the package is only needed when turned on).
-let vimMod = null
-async function vimExt() {
+let vimMod: typeof import('@replit/codemirror-vim') | null = null
+async function vimExt(): Promise<Extension> {
   if (!editorPrefs.vim) return []
   vimMod ||= await import('@replit/codemirror-vim')
   return vimMod.vim({ status: true })
@@ -55,7 +61,7 @@ async function vimExt() {
 
 // F2: select every use of the identifier under the cursor (outside strings
 // and comments); typing then renames them all at once.
-function renameSymbol(v) {
+function renameSymbol(v: EditorView) {
   const doc = v.state.doc.toString()
   const head = v.state.selection.main.head
   const found = occurrences(doc, head)
@@ -77,7 +83,7 @@ function formatDoc() {
 }
 
 // ClickHouse has no dedicated CodeMirror dialect; MySQL's (backticks) is closest.
-const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, trino: PostgreSQL, firebird: PostgreSQL, duckdb: PostgreSQL, snowflake: PostgreSQL, bigquery: MySQL, cql: PostgreSQL }
+const DIALECTS: Record<string, SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, trino: PostgreSQL, firebird: PostgreSQL, duckdb: PostgreSQL, snowflake: PostgreSQL, bigquery: MySQL, cql: PostgreSQL }
 
 // Monochrome syntax: hierarchy by weight, brightness and style instead of hue.
 const highlight = HighlightStyle.define([
@@ -141,7 +147,7 @@ const theme = EditorView.theme({
   '&:not(.cm-focused) .cm-fat-cursor': { backgroundColor: 'transparent !important', outline: '1px solid #aaa' },
 }, { dark: true })
 
-function statementAt(doc, pos) {
+function statementAt(doc: string, pos: number) {
   const parts = splitStatements(doc, props.dialect)
   if (!parts.length) return null
   return parts.find((p) => pos >= p.start && pos <= p.end + 1) || parts.findLast((p) => p.end <= pos) || parts[0]
@@ -149,10 +155,11 @@ function statementAt(doc, pos) {
 
 // Highlight the lines of the statement under the cursor when the script has several.
 const currentStatement = ViewPlugin.fromClass(class {
-  constructor(v) { this.decorations = this.build(v) }
-  update(u) { if (u.docChanged || u.selectionSet) this.decorations = this.build(u.view) }
-  build(v) {
-    const builder = new RangeSetBuilder()
+  declare decorations: DecorationSet
+  constructor(v: EditorView) { this.decorations = this.build(v) }
+  update(u: ViewUpdate) { if (u.docChanged || u.selectionSet) this.decorations = this.build(u.view) }
+  build(v: EditorView) {
+    const builder = new RangeSetBuilder<Decoration>()
     const doc = v.state.doc.toString()
     const parts = splitStatements(doc, props.dialect)
     if (parts.length < 2) return builder.finish()
@@ -170,7 +177,7 @@ const currentStatement = ViewPlugin.fromClass(class {
 
 // Snippets offered next to the SQL completions: typing a trigger such as
 // `sel`, `ins` or `lj` and picking it expands the template with tab stops.
-function snippetSource(dialect) {
+function snippetSource(dialect: string | undefined) {
   const options = snippetsFor(dialect).map((s) => snippetCompletion(s.body, {
     label: s.trigger,
     detail: s.title,
@@ -185,7 +192,7 @@ function snippetSource(dialect) {
       return el
     },
   }))
-  return (ctx) => {
+  return (ctx: CompletionContext) => {
     const word = ctx.matchBefore(/\w+/)
     if (!word && !ctx.explicit) return null
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1)
@@ -201,20 +208,20 @@ function placeholderText() {
 }
 
 function language() {
-  const dialect = DIALECTS[props.dialect] || PostgreSQL
+  const dialect = DIALECTS[props.dialect!] || PostgreSQL
   const schema = props.schema || {}
   // Schema completion goes in separately so table picks in FROM / JOIN can add an alias.
   const support = sql({ dialect, upperCaseKeywords: false })
   return [
     support,
-    support.language.data.of({ autocomplete: withTableAliases(schemaCompletionSource({ dialect, schema }), schema, props.dialect) }),
+    support.language.data.of({ autocomplete: withTableAliases(schemaCompletionSource({ dialect, schema }), schema, props.dialect!) }),
     support.language.data.of({ autocomplete: snippetSource(props.dialect) }),
   ]
 }
 
 onMounted(() => {
   view = new EditorView({
-    parent: host.value,
+    parent: host.value!,
     state: EditorState.create({
       doc: props.modelValue || '',
       extensions: [
@@ -284,14 +291,14 @@ defineExpose({
   format: formatDoc,
   rename: () => view && (view.focus(), renameSymbol(view)),
   // Restore a version of the script (local history) as one undoable change.
-  replaceAll(text) {
+  replaceAll(text: string) {
     if (!view) return
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
     view.focus()
   },
   // Expand a snippet template: over the selection, or on a new line below the
   // cursor when its line already has text.
-  insertSnippet(body) {
+  insertSnippet(body: string) {
     if (!view) return
     const sel = view.state.selection.main
     let { from, to } = sel
@@ -307,7 +314,7 @@ defineExpose({
     snippet(text)(view, null, from, to)
   },
   // Plain text (no tab stops): over the selection, or below the cursor's line.
-  insertText(body) {
+  insertText(body: string) {
     if (!view) return
     const sel = view.state.selection.main
     let { from, to } = sel
@@ -324,12 +331,12 @@ defineExpose({
   },
   // Selection if there is one, otherwise the whole document.
   textForRun() {
-    const s = view.state.selection.main
-    return s.empty ? view.state.doc.toString() : view.state.sliceDoc(s.from, s.to)
+    const s = view!.state.selection.main
+    return s.empty ? view!.state.doc.toString() : view!.state.sliceDoc(s.from, s.to)
   },
   currentStatement() {
-    const doc = view.state.doc.toString()
-    return statementAt(doc, view.state.selection.main.head)?.text || ''
+    const doc = view!.state.doc.toString()
+    return statementAt(doc, view!.state.selection.main.head)?.text || ''
   },
 })
 </script>

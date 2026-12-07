@@ -24,8 +24,11 @@ export interface JobInfo {
   [key: string]: any
 }
 
+/** Workspace ids are the local database's integer ids. */
+export type WorkspaceId = number
+
 export interface WorkspacesBridge {
-  exportFile(id: string, format?: string): Promise<any>
+  exportFile(id: WorkspaceId, format?: string): Promise<any>
   importFile(): Promise<any>
   github(): Promise<any>
   githubLogin(): Promise<any>
@@ -33,14 +36,15 @@ export interface WorkspacesBridge {
   githubToken(token: string): Promise<any>
   githubLogout(): Promise<any>
   repos(): Promise<any>
-  remoteList(repo: string): Promise<any>
+  /** No repo: the cached list from the last scan. */
+  remoteList(repo?: string): Promise<any>
   remoteScan(): Promise<any>
   openRemote(repo: string, dir: string): Promise<any>
-  link(id: string, repo: string, dir: string): Promise<any>
-  unlink(id: string): Promise<any>
-  sync(id: string): Promise<any>
-  setAuto(id: string, on: boolean): Promise<any>
-  touched(id: string): Promise<any>
+  link(id: WorkspaceId, repo: string, dir: string): Promise<any>
+  unlink(id: WorkspaceId): Promise<any>
+  sync(id: WorkspaceId): Promise<any>
+  setAuto(id: WorkspaceId, on: boolean): Promise<any>
+  touched(id: WorkspaceId): Promise<any>
   open(url: string): Promise<any>
   detectTools(): Promise<any>
   toolFile(): Promise<any>

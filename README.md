@@ -135,7 +135,7 @@ schema summary with foreign keys, run SQL):
 
 ![MCP server settings](docs/assets/screenshots/mcp.png)
 
-**How your data stays safe** ([`electron/lib/aiquery.cjs`](electron/lib/aiquery.cjs)):
+**How your data stays safe** ([`electron/lib/aiquery.cts`](electron/lib/aiquery.cts)):
 
 - **Reads** (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`…) run in a read-only mode **enforced by the database itself**
   (`BEGIN READ ONLY`, `SET SESSION TRANSACTION READ ONLY`, `PRAGMA query_only`), with a 30 s timeout and only the first
@@ -248,14 +248,15 @@ check for updates (can be turned off) and, if you link a workspace, to sync it.
 
 ## Build from source
 
-Requires **Node.js 22+**.
+Requires **Node.js 22.18+** (scripts run as TypeScript straight on Node).
 
 ```bash
 git clone https://github.com/julioczn/graphite.git
 cd graphite
 npm install
-npm run dev        # Vite with hot reload + Electron
-npm start          # production renderer build + Electron
+npm run dev        # tsc --watch + Vite with hot reload + Electron
+npm start          # production build + Electron
+npm run typecheck  # tsc + vue-tsc over every part
 npm run dist:mac   # release/Graphite-<version>-{arm64,x64}.dmg and .zip (on a Mac)
 npm run dist       # release/Graphite-<version>.AppImage and graphite_<version>_amd64.deb
 npm run i18n:check # translation coverage
@@ -267,32 +268,39 @@ npm run i18n:check # translation coverage
 
 ```
 electron/
-  main.cjs        windows, native dialogs, safeStorage, utility process + MessagePorts
-  preload.cjs     window.graphite: RPC over a MessagePort + whitelisted IPC
-  utility.cjs     database process: handlers for conn/*, query/*, table/*, app/*
+  main.cts        windows, native dialogs, safeStorage, utility process + MessagePorts
+  preload.cts     window.graphite: RPC over a MessagePort + whitelisted IPC
+  utility.cts     database process: handlers for conn/*, query/*, table/*, app/*
   ai/             hub (tools, agent sessions, approvals), mcp (server), assistant (chat)
-  drivers/        sqlite, postgres (pg), mysql (mysql2), libsql, mssql (tedious), oracle (oracledb),
+  drivers/        types.cts (the Driver contract), sqlite, postgres (pg), mysql (mysql2), libsql, mssql (tedious), oracle (oracledb),
                   clickhouse, trino, firebird (node-firebird), duckdb (@duckdb/node-api),
                   snowflake, bigquery, mongodb, redis (ioredis), cassandra (cassandra-driver), dynamodb, surrealdb
   lib/            app database, demo, backup/restore/export, read-only guard for AI queries,
                   objects, admin, explain, import/transfer, test data, schema/data compare
 shared/
-  ddl.mjs         CREATE / ALTER generation and type mapping between engines
-  engines.mjs     database engines: family, defaults and capabilities
-  sql.mjs         statement splitter (utility and renderer)
-  i18n.mjs        translations for every process + locales/en.mjs, locales/es.mjs
+  ddl.mts         CREATE / ALTER generation and type mapping between engines
+  engines.mts     database engines: family, defaults and capabilities
+  sql.mts         statement splitter (utility and renderer)
+  i18n.mts        translations for every process + locales/en.mts, locales/es.mts
+  bridge.mts      types of window.graphite (preload ↔ renderer)
 src/              Vue 3 renderer (components/, lib/)
+site/site.ts      website script, built into docs/site.js (npm run build:site)
 docs/             website (GitHub Pages) and screenshots
 ```
 
 All database work happens in a separate utility process that talks to the window over a `MessagePort`; the window
 itself is sandboxed with context isolation and no Node.js access.
 
+Everything is TypeScript (strict). `electron/` and `shared/` are compiled file by file by `tsc` into `out/`
+(`.cts` → `.cjs`, `.mts` → `.mjs`), which is what Electron runs and packages; the renderer goes through Vite. Relative
+imports name the source file (`./x.cts`) and `tsc` rewrites them; lazy `require()` calls name the emitted file
+(`./x.cjs`).
+
 ## Translations
 
 The Portuguese text is the translation key: `t('Nova conexão')`, `t('Tabela {name}', { name })`, plurals with
 `t('{n} linha|{n} linhas', { n })`. English and Spanish live in [`shared/locales`](shared/locales). To add a language,
-copy `en.mjs`, translate the values and register it in [`shared/i18n.mjs`](shared/i18n.mjs);
+copy `en.mts`, translate the values and register it in [`shared/i18n.mts`](shared/i18n.mts);
 `npm run i18n:check` lists anything missing. Corrections from native speakers are very welcome.
 
 ## Contributing

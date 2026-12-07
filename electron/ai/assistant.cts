@@ -5,8 +5,74 @@
 //  - OpenAI-compatible (OpenAI, Ollama, LM Studio, OpenRouter, …):
 //    /chat/completions with streaming and function tools.
 // The API key never reaches the renderer: it is decrypted here per request.
-const Anthropic = require('@anthropic-ai/sdk').default
-const { t, getLocale, LOCALES } = require('../../shared/i18n.mjs')
+import Anthropic from '@anthropic-ai/sdk'
+import type { BetaMessageParam, BetaMessageStreamParams, BetaTool, BetaToolResultBlockParam, BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages'
+import type { ModelInfo } from '@anthropic-ai/sdk/resources/models'
+import { t, getLocale, LOCALES } from '../../shared/i18n.mts'
+import type { AiHub, ToolDef, ToolInput, ToolResult } from './hub.cts'
+
+export interface ModelEntry {
+  id: string
+  name: string
+  created?: string
+}
+
+/** Models for the settings dropdown and where they came from. */
+export interface ModelList {
+  source: 'builtin' | 'api' | 'none'
+  models: ModelEntry[]
+  error?: string
+}
+
+export interface ModelsQuery {
+  provider?: string
+  baseUrl?: string
+  apiKey?: string
+}
+
+/** The assistant settings in use for one request (key decrypted). */
+interface AssistantConfig {
+  provider: string
+  model: string
+  baseUrl: string
+  apiKey: string
+  /** Anthropic: send output_config.effort. */
+  effort?: boolean
+}
+
+/** What the window sends along with a message (see withContext). */
+export interface ChatContext {
+  connection?: string
+  sql?: string
+  error?: unknown
+}
+
+/** Streamed to the window (ai:chat) while a turn runs. */
+export type ChatEvent =
+  | { type: 'start' }
+  | { type: 'done'; stopped?: boolean }
+  | { type: 'error'; message: string }
+  | { type: 'status'; text: string }
+  | { type: 'text'; delta: string }
+  | { type: 'tool'; id: string; name: string; input: unknown }
+  | { type: 'tool_result'; id: string; ok: boolean; status: ToolResult['status']; text: string }
+
+type Emit = (ev: ChatEvent) => void
+type CallTool = (name: string, input: ToolInput) => Promise<ToolResult>
+
+/** One chat; messages are in the format of the provider it started with. */
+interface Conversation {
+  provider: string
+  messages: unknown[]
+  abort?: AbortController | null
+}
+
+/** A tool call being assembled from OpenAI-style stream deltas. */
+interface PartialCall {
+  id: string
+  name: string
+  args: string
+}
 
 const MAX_TURNS = 24
 // Models that take output_config.effort (used when the Models API can't say)
@@ -16,7 +82,7 @@ const FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-fab
 
 // Shown when the Models API can't be reached (no key saved yet, offline).
 // With a key, the dropdown lists every model the account can use, live.
-const KNOWN_MODELS = [
+const KNOWN_MODELS: ModelEntry[] = [
   ['claude-opus-5-5', 'Claude Opus 5.5'],
   ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
   ['claude-haiku-5-5', 'Claude Haiku 5.5'],
@@ -45,7 +111,11 @@ Tools: list_connections, list_schemas, list_tables, describe_table, get_schema a
 - Reply in the language of the user's message; when that's unclear (e.g. the message is only SQL), use the interface language from the context block. Be direct and brief. Summarize results instead of pasting long tables.`
 
 class Assistant {
-  constructor(hub) {
+  declare hub: AiHub
+  declare convs: Map<string, Conversation>
+  declare effort: Map<string, boolean>
+
+  constructor(hub: AiHub) {
     this.hub = hub
     this.convs = new Map() // id -> { provider, messages, abort }
     this.effort = new Map() // Claude model id -> supports output_config.effort (from the Models API)
@@ -54,13 +124,13 @@ class Assistant {
   // Models for the settings dropdown. Anthropic: the Models API with the key
   // saved for Anthropic (or the one being typed), newest first, falling back
   // to KNOWN_MODELS. OpenAI-compatible: GET <baseUrl>/models.
-  async models({ provider, baseUrl = '', apiKey = '' } = {}) {
+  async models({ provider, baseUrl = '', apiKey = '' }: ModelsQuery = {}): Promise<ModelList> {
     const key = apiKey || this.hub.apiKey(provider, baseUrl)
     if (provider === 'anthropic') {
       if (!key) return { source: 'builtin', models: KNOWN_MODELS }
       try {
         const client = new Anthropic({ apiKey: key, timeout: 15000, maxRetries: 1 })
-        const models = []
+        const models: ModelEntry[] = []
         for await (const m of client.models.list({ limit: 100 })) {
           models.push({ id: m.id, name: m.display_name || m.id, created: m.created_at })
           this.rememberEffort(m)
@@ -74,7 +144,7 @@ class Assistant {
     try {
       const res = await fetch(joinUrl(baseUrl, 'models'), { headers: authHeaders({ apiKey: key }), signal: AbortSignal.timeout(10000) })
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
-      const data = (await res.json()).data || []
+      const data = ((await res.json()) as { data?: { id: unknown; name?: unknown }[] }).data || []
       const models = data.map((m) => ({ id: String(m.id), name: String(m.name || m.id) })).sort((a, b) => a.id.localeCompare(b.id))
       return { source: 'api', models }
     } catch (e) {
@@ -82,14 +152,14 @@ class Assistant {
     }
   }
 
-  rememberEffort(m) {
+  rememberEffort(m: ModelInfo): void {
     const sup = m.capabilities?.effort?.supported
     if (typeof sup === 'boolean') this.effort.set(m.id, sup)
   }
 
   // Whether to send output_config.effort: what the Models API says about the
   // model (asked once per model and app run), else the built-in rule.
-  async supportsEffort(cfg) {
+  async supportsEffort(cfg: AssistantConfig): Promise<boolean> {
     if (!this.effort.has(cfg.model)) {
       try {
         this.rememberEffort(await new Anthropic({ apiKey: cfg.apiKey, timeout: 10000, maxRetries: 0 }).models.retrieve(cfg.model))
@@ -98,16 +168,16 @@ class Assistant {
     return this.effort.get(cfg.model) ?? EFFORT_MODELS.test(cfg.model)
   }
 
-  reset(id) {
+  reset(id: string): void {
     this.stop(id)
     this.convs.delete(id)
   }
 
-  stop(id) {
+  stop(id: string): void {
     this.convs.get(id)?.abort?.abort()
   }
 
-  config() {
+  config(): AssistantConfig {
     const a = this.hub.data.assistant
     const apiKey = this.hub.apiKey()
     if (a.provider === 'anthropic' && !apiKey) throw new Error(t('Configure a chave de API da Anthropic em AI → Configurar'))
@@ -117,9 +187,9 @@ class Assistant {
   }
 
   // One user message → streamed events through emit() until the turn ends.
-  async send(id, { text, context }, emit) {
+  async send(id: string, { text, context }: { text: string; context?: ChatContext }, emit: Emit): Promise<void> {
     const cfg = this.config()
-    let conv = this.convs.get(id)
+    let conv: Conversation | null | undefined = this.convs.get(id)
     // Switching provider mid-conversation would mix message formats.
     if (conv && conv.provider !== cfg.provider) conv = null
     if (!conv) {
@@ -129,7 +199,7 @@ class Assistant {
     if (conv.abort) throw new Error(t('Aguarde a resposta atual (ou pare-a)'))
     conv.abort = new AbortController()
     const content = withContext(text, context)
-    const tool = (name, input) => this.hub.callTool(name, input, { source: t('Assistente') })
+    const tool: CallTool = (name, input) => this.hub.callTool(name, input, { source: t('Assistente') })
     try {
       emit({ type: 'start' })
       if (cfg.provider === 'anthropic') cfg.effort = await this.supportsEffort(cfg)
@@ -145,7 +215,7 @@ class Assistant {
   }
 
   // Cheap credentials / model check for the settings dialog (no tokens spent).
-  async test() {
+  async test(): Promise<string> {
     const cfg = this.config()
     if (cfg.provider === 'anthropic') {
       try {
@@ -159,13 +229,13 @@ class Assistant {
     }
     const res = await fetch(joinUrl(cfg.baseUrl, 'models'), { headers: authHeaders(cfg) })
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 200)}`)
-    const ids = ((await res.json()).data || []).map((m) => m.id)
+    const ids = (((await res.json()) as { data?: { id: string }[] }).data || []).map((m) => m.id)
     if (ids.length && !ids.includes(cfg.model)) return t('Conectado, mas o modelo "{model}" não está na lista do provedor ({models})', { model: cfg.model, models: ids.slice(0, 6).join(', ') + (ids.length > 6 ? '…' : '') })
     return `OK — ${cfg.model}`
   }
 }
 
-function withContext(text, ctx = {}) {
+function withContext(text: string, ctx: ChatContext = {}): string {
   const locale = getLocale()
   const lines = [`Interface language: ${locale} (${LOCALES.find((l) => l.id === locale)?.name || locale})`]
   if (ctx.connection) lines.push(`Connection: ${ctx.connection}`)
@@ -176,20 +246,21 @@ function withContext(text, ctx = {}) {
 
 // --- Anthropic ------------------------------------------------------------------
 
-async function runAnthropic(conv, cfg, content, callTool, toolDefs, emit) {
+async function runAnthropic(conv: Conversation, cfg: AssistantConfig, content: string, callTool: CallTool, toolDefs: ToolDef[], emit: Emit): Promise<void> {
   const client = new Anthropic({ apiKey: cfg.apiKey })
-  const tools = toolDefs.map((d) => ({ name: d.name, description: d.description, input_schema: d.schema, eager_input_streaming: true }))
-  const signal = conv.abort.signal
+  const tools = toolDefs.map((d): BetaTool => ({ name: d.name, description: d.description, input_schema: d.schema, eager_input_streaming: true }))
+  const signal = conv.abort!.signal
   conv.messages.push({ role: 'user', content })
   let jsonRetries = 0
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const params = {
+    const params: BetaMessageStreamParams = {
       model: cfg.model,
       max_tokens: 64000,
       system: SYSTEM,
       tools,
-      messages: conv.messages,
+      // This conversation started with Anthropic (send() checks the provider).
+      messages: conv.messages as BetaMessageParam[],
       cache_control: { type: 'ephemeral' },
     }
     if (cfg.effort) params.output_config = { effort: 'medium' }
@@ -222,20 +293,20 @@ async function runAnthropic(conv, cfg, content, callTool, toolDefs, emit) {
       conv.messages.push({ role: 'assistant', content: message.content })
       continue
     }
-    const uses = message.content.filter((b) => b.type === 'tool_use')
+    const uses = message.content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use')
     // A tool input cut off at max_tokens can parse as a valid partial object: don't run it.
     if (uses.length && message.stop_reason === 'max_tokens') throw new Error(t('A resposta foi cortada (max_tokens) no meio de uma chamada de ferramenta'))
     conv.messages.push({ role: 'assistant', content: message.content })
     if (!uses.length) return
 
-    const results = []
+    const results: BetaToolResultBlockParam[] = []
     for (const use of uses) {
       if (signal.aborted) {
         results.push({ type: 'tool_result', tool_use_id: use.id, is_error: true, content: 'Canceled by the user' })
         continue
       }
       emit({ type: 'tool', id: use.id, name: use.name, input: use.input })
-      const r = await callTool(use.name, use.input)
+      const r = await callTool(use.name, use.input as ToolInput)
       emit({ type: 'tool_result', id: use.id, ok: !r.isError, status: r.status, text: r.text.slice(0, 400) })
       results.push({ type: 'tool_result', tool_use_id: use.id, content: r.text, ...(r.isError && { is_error: true }) })
     }
@@ -247,16 +318,16 @@ async function runAnthropic(conv, cfg, content, callTool, toolDefs, emit) {
 
 // --- OpenAI-compatible ------------------------------------------------------------
 
-function joinUrl(base, p) {
+function joinUrl(base: string, p: string): string {
   return base.replace(/\/+$/, '') + '/' + p
 }
 
-function authHeaders(cfg) {
+function authHeaders(cfg: { apiKey?: string }): Record<string, string> {
   return cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}
 }
 
 // Server-sent events from a fetch body: yields each `data:` payload.
-async function* sse(body) {
+async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
@@ -264,7 +335,7 @@ async function* sse(body) {
     const { value, done } = await reader.read()
     if (done) break
     buf += decoder.decode(value, { stream: true })
-    let nl
+    let nl: number
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl).trim()
       buf = buf.slice(nl + 1)
@@ -274,9 +345,9 @@ async function* sse(body) {
   if (buf.trim().startsWith('data:')) yield buf.trim().slice(5).trim()
 }
 
-async function runOpenAI(conv, cfg, content, callTool, toolDefs, emit) {
+async function runOpenAI(conv: Conversation, cfg: AssistantConfig, content: string, callTool: CallTool, toolDefs: ToolDef[], emit: Emit): Promise<void> {
   const tools = toolDefs.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.schema } }))
-  const signal = conv.abort.signal
+  const signal = conv.abort!.signal
   conv.messages.push({ role: 'user', content })
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
@@ -290,11 +361,12 @@ async function runOpenAI(conv, cfg, content, callTool, toolDefs, emit) {
     if (!res.ok) throw Object.assign(new Error(`${res.status} ${res.statusText}: ${(await res.text()).slice(0, 300)}`), { status: res.status })
 
     let text = ''
-    let finish = null
-    const calls = [] // index -> { id, name, args }
-    for await (const data of sse(res.body)) {
+    let finish: string | null = null
+    const calls: PartialCall[] = [] // index -> { id, name, args }
+    for await (const data of sse(res.body!)) {
       if (data === '[DONE]') break
-      let chunk
+      // A chat.completion.chunk (any OpenAI-compatible server's JSON).
+      let chunk: any
       try {
         chunk = JSON.parse(data)
       } catch {
@@ -323,7 +395,7 @@ async function runOpenAI(conv, cfg, content, callTool, toolDefs, emit) {
     if (finish === 'length') throw new Error(t('A resposta foi cortada no meio de uma chamada de ferramenta'))
 
     for (const tc of toolCalls) {
-      let input
+      let input: ToolInput
       try {
         input = JSON.parse(tc.function.arguments)
       } catch {
@@ -345,7 +417,7 @@ async function runOpenAI(conv, cfg, content, callTool, toolDefs, emit) {
 }
 
 // Human message for provider errors (typed SDK errors, most specific first).
-function explain(e, cfg) {
+function explain(e: any, cfg: Partial<AssistantConfig>): string {
   if (e instanceof Anthropic.AuthenticationError) return t('Chave de API inválida ou revogada')
   if (e instanceof Anthropic.PermissionDeniedError) return t('Esta chave não tem acesso a esse modelo ou recurso')
   if (e instanceof Anthropic.NotFoundError) return t('Modelo "{model}" não encontrado', { model: cfg.model })
@@ -358,4 +430,4 @@ function explain(e, cfg) {
   return e.message
 }
 
-module.exports = { Assistant }
+export { Assistant }

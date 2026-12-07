@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Database (MySQL) / schema (PostgreSQL) switcher shown above the entity filter.
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { call } from '../lib/api'
@@ -11,12 +11,17 @@ const sess = useSession()
 const open = ref(false)
 const loading = ref(false)
 const switching = ref(false)
-const items = ref([])
+interface SchemaItem {
+  name: string
+  system?: boolean
+}
+
+const items = ref<SchemaItem[]>([])
 const query = ref('')
 const active = ref(0)
-const root = ref(null)
-const input = ref(null)
-const list = ref(null)
+const root = ref<HTMLElement | null>(null)
+const input = ref<HTMLInputElement | null>(null)
+const list = ref<HTMLElement | null>(null)
 
 // "Schema" engines (PostgreSQL, Oracle) vs "database" ones (MySQL, SQL Server).
 const isPg = computed(() => sess.connection.caps?.schemas === 'schema')
@@ -56,11 +61,11 @@ function close() {
   window.removeEventListener('mousedown', onOutside)
 }
 
-function onOutside(e) {
-  if (!root.value?.contains(e.target)) close()
+function onOutside(e: MouseEvent) {
+  if (!root.value?.contains(e.target as Node)) close()
 }
 
-async function pick(s) {
+async function pick(s: SchemaItem) {
   close()
   if (s.name === sess.connection.schema) return
   switching.value = true
@@ -77,7 +82,7 @@ function scrollActive() {
   list.value?.querySelector('.opt.active')?.scrollIntoView({ block: 'nearest' })
 }
 
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   const n = flat.value.length
   if (e.key === 'Escape') { e.preventDefault(); close() }
   else if (e.key === 'ArrowDown' && n) { e.preventDefault(); active.value = (active.value + 1) % n; nextTick(scrollActive) }

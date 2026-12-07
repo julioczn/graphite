@@ -7,4 +7,4 @@ export const C = {
 export const FONT = "'JetBrains Mono', 'Fira Code', 'Source Code Pro', 'Ubuntu Mono', ui-monospace, monospace"
 export const HEAD = 30
 export const ROW = 21
-export const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+export const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)

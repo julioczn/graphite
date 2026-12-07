@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { call } from '../lib/api'
-import { openTableTab, newQueryTab, tableKey, useSession } from '../lib/store'
+import { openTableTab, newQueryTab, tableKey, useSession, type TableInfo } from '../lib/store'
 import Icon from './Icon.vue'
 import { t } from '../lib/i18n'
 import { activeId } from '../lib/workspaces'
@@ -10,11 +10,15 @@ const sess = useSession()
 
 const q = ref('')
 const idx = ref(0)
-const saved = ref([])
-const input = ref(null)
+// A row of the app database's `saved_queries` table.
+interface SavedQuery { id: number; title: string; sql: string; [key: string]: unknown }
+interface Item { kind: string; label: string; t?: TableInfo; s?: SavedQuery }
+
+const saved = ref<SavedQuery[]>([])
+const input = ref<HTMLInputElement | null>(null)
 
 // Subsequence match with a score that favours contiguous, early hits.
-function score(text, query) {
+function score(text: string, query: string) {
   if (!query) return 1
   text = text.toLowerCase()
   let ti = 0, s = 0, run = 0
@@ -29,7 +33,7 @@ function score(text, query) {
 }
 
 const results = computed(() => {
-  const items = [
+  const items: Item[] = [
     ...sess.tables.map((t) => ({ kind: t.type, label: tableKey(t, sess), t })),
     ...saved.value.map((s) => ({ kind: 'saved', label: s.title, s })),
   ]
@@ -44,14 +48,14 @@ function close() {
   sess.quickSearch = false
 }
 
-function choose(it) {
+function choose(it: Item | undefined) {
   if (!it) return
-  if (it.kind === 'saved') newQueryTab(sess, it.s.sql, it.s.title, it.s.id)
-  else openTableTab(sess, it.t)
+  if (it.kind === 'saved') newQueryTab(sess, it.s!.sql, it.s!.title, it.s!.id)
+  else openTableTab(sess, it.t!)
   close()
 }
 
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   if (e.key === 'ArrowDown') { e.preventDefault(); idx.value = Math.min(idx.value + 1, results.value.length - 1) }
   else if (e.key === 'ArrowUp') { e.preventDefault(); idx.value = Math.max(idx.value - 1, 0) }
   else if (e.key === 'Enter') { e.preventDefault(); choose(results.value[idx.value]) }

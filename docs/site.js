@@ -597,7 +597,7 @@
     }
     // --- hero: screenshot tabs (auto-advance until the visitor picks one) ---------
     var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-shot]'));
-    var timer = null;
+    var timer = null; // (clearInterval(null) does nothing)
     function show(name) {
         tabs.forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.shot === name)); });
         document.querySelectorAll('[data-shot-img]').forEach(function (img) { img.hidden = img.dataset.shotImg !== name; });

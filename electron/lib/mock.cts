@@ -6,11 +6,65 @@
 // plan(d, table, schema)          -> { columns: [{ name, type, nullable, primary, unique, references, gen }], sample }
 // generate(d, args, job)          args: { table, schema, count, nullRate, columns: [{ name, gen: Spec }] }
 // Spec = { kind, min?, max?, values?, value?, decimals? }
-const crypto = require('node:crypto')
-const { rowsOf } = require('./sql.cjs')
-const { writer, inTransaction } = require('./writer.cjs')
-const { canonicalType } = require('../../shared/ddl.mjs')
-const { t } = require('../../shared/i18n.mjs')
+import crypto from 'node:crypto'
+import { rowsOf } from './sql.cts'
+import { writer, inTransaction } from './writer.cts'
+import { canonicalType } from '../../shared/ddl.mts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver } from '../drivers/types.cts'
+import type { Job } from './jobs.cts'
+
+/** How to generate one column's values. */
+export interface GenSpec {
+  kind: string
+  min?: number
+  max?: number
+  values?: string[]
+  value?: unknown
+  decimals?: number
+}
+
+/** A column of the target table, as the dialog shows it. */
+export interface MockColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primary: boolean
+  auto: boolean
+  unique: boolean | undefined
+  references: string | null
+  refSchema: string | null
+  size: number | undefined
+  gen?: GenSpec
+}
+
+/** Generator state for one column: fk values to pick from, sequence start, max length, uniqueness. */
+export interface GenContext {
+  fk?: unknown[]
+  start?: number
+  size?: number
+  unique?: boolean
+}
+
+export interface ColumnSpec {
+  name: string
+  gen: GenSpec
+}
+
+export interface MockArgs {
+  table: string
+  schema?: string | null
+  count?: number | string
+  nullRate?: number
+  atomic?: boolean
+  columns: ColumnSpec[]
+}
+
+export interface MockSample {
+  fields: string[]
+  rows: unknown[][]
+  error?: string
+}
 
 const FIRST = ['Ana', 'Bruno', 'Carla', 'Diego', 'Eduarda', 'Felipe', 'Gabriela', 'Henrique', 'Isabela', 'João', 'Larissa', 'Marcos', 'Natália', 'Otávio', 'Paula', 'Rafael', 'Sofia', 'Thiago', 'Valentina', 'William', 'Alice', 'Lucas', 'Mariana', 'Pedro', 'Julia', 'Gustavo', 'Beatriz', 'Mateus', 'Laura', 'Daniel', 'Emma', 'Liam', 'Olivia', 'Noah', 'Mia', 'Ethan']
 const LAST = ['Silva', 'Santos', 'Oliveira', 'Souza', 'Rodrigues', 'Ferreira', 'Alves', 'Pereira', 'Lima', 'Gomes', 'Costa', 'Ribeiro', 'Martins', 'Carvalho', 'Almeida', 'Lopes', 'Soares', 'Fernandes', 'Vieira', 'Barbosa', 'Smith', 'Johnson', 'Brown', 'Garcia', 'Miller', 'Davis', 'Martinez', 'Lopez']
@@ -24,20 +78,20 @@ const DOMAINS = ['example.com', 'example.org', 'mail.test', 'empresa.test']
 const WORDS = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat'.split(' ')
 const STATUS = ['ativo', 'inativo', 'pendente', 'cancelado', 'concluído']
 
-const isArray = (type) => /\[\]$/.test(String(type || ''))
-const rand = (n) => Math.floor(Math.random() * n)
-const pick = (a) => a[rand(a.length)]
-const between = (a, b) => a + Math.random() * (b - a)
-const slug = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '.')
-const pad = (n, w = 2) => String(n).padStart(w, '0')
-const lorem = (n) => Array.from({ length: n }, () => pick(WORDS)).join(' ')
-const sentence = (n = 6 + rand(8)) => {
+const isArray = (type: unknown): boolean => /\[\]$/.test(String(type || ''))
+const rand = (n: number): number => Math.floor(Math.random() * n)
+const pick = <T,>(a: readonly T[]): T => a[rand(a.length)]
+const between = (a: number, b: number): number => a + Math.random() * (b - a)
+const slug = (s: string): string => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '.')
+const pad = (n: number, w = 2): string => String(n).padStart(w, '0')
+const lorem = (n: number): string => Array.from({ length: n }, () => pick(WORDS)).join(' ')
+const sentence = (n = 6 + rand(8)): string => {
   const s = lorem(n)
   return s[0].toUpperCase() + s.slice(1) + '.'
 }
 
 // Kind from a column's name (its words: customer_id → customer, id), then its type.
-const BY_NAME = [
+const BY_NAME: [RegExp, string][] = [
   [/^e?-?mail$/, 'email'],
   [/^(firstname|givenname|primeironome)$/, 'firstName'],
   [/^(lastname|surname|sobrenome|familyname)$/, 'lastName'],
@@ -60,9 +114,9 @@ const BY_NAME = [
   [/^cpf$/, 'cpf'],
   [/^(color|cor)$/, 'color'],
 ]
-const words = (name) => String(name).split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean).map((w) => w.toLowerCase())
+const words = (name: unknown): string[] => String(name).split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean).map((w) => w.toLowerCase())
 
-function suggest(col, unique) {
+function suggest(col: { name: string; type: string; auto?: boolean; references?: string | null; primary?: boolean }, unique?: boolean): GenSpec {
   if (col.auto) return { kind: 'skip' }
   if (col.references) return { kind: 'fk' }
   const c = canonicalType(col.type)
@@ -98,17 +152,17 @@ function suggest(col, unique) {
 }
 
 // A value generator for one column. ctx: { fk: values[], start, size, unique }
-function makeGen(spec, ctx) {
+function makeGen(spec: GenSpec, ctx: GenContext): () => unknown {
   const max = ctx.size || 0
-  const fit = (s) => (max && s.length > max ? s.slice(0, max) : s)
+  const fit = (s: string) => (max && s.length > max ? s.slice(0, max) : s)
   let seq = ctx.start || 1
   let n = 0
-  const uniq = (s) => (ctx.unique ? fit(`${s}${++n}`) : fit(s))
+  const uniq = (s: string) => (ctx.unique ? fit(`${s}${++n}`) : fit(s))
   const days = (spec.max ?? 0) - (spec.min ?? -1095)
   const dayOffset = () => (spec.min ?? -1095) + rand(Math.max(days, 1))
   const dt = () => new Date(Date.now() + dayOffset() * 86400000 + rand(86400000))
-  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  const G = {
+  const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const G: Record<string, () => unknown> = {
     skip: () => undefined,
     null: () => null,
     fixed: () => spec.value ?? null,
@@ -149,7 +203,7 @@ function makeGen(spec, ctx) {
   return G[spec.kind] || G.sentence
 }
 
-async function columnsOf(d, table, schema) {
+async function columnsOf(d: Driver, table: string, schema?: string | null): Promise<MockColumn[]> {
   const cols = await d.listColumns(table, schema ?? undefined)
   const idx = await d.listIndexes(table, schema ?? undefined).catch(() => [])
   const uniqueCols = new Set(idx.filter((i) => (i.unique || i.primary) && i.columns.length === 1).map((i) => i.columns[0]))
@@ -162,36 +216,36 @@ async function columnsOf(d, table, schema) {
 }
 
 // Values of a referenced column (a sample is enough to pick from).
-async function fkValues(d, col, schema) {
+async function fkValues(d: Driver, col: { references?: string | null; refSchema?: string | null }, schema?: string | null): Promise<unknown[]> {
   const m = /^(.+)\((.+)\)$/.exec(col.references || '')
   if (!m) return []
   const sql = `select distinct ${d.quote(m[2])} from ${d.qualified(m[1], col.refSchema ?? schema)} where ${d.quote(m[2])} is not null`
   const limited = d.firstRows ? null : `${sql} limit 5000`
-  const r = limited ? await d.execute(limited, [], { raw: true }) : await d.firstRows(sql, 5000)
-  return r.rows.map((x) => x[0])
+  const r = limited ? await d.execute(limited, [], { raw: true }) : await d.firstRows!(sql, 5000)
+  return r.rows.map((x: unknown[]) => x[0])
 }
 
-async function startOf(d, table, schema, col) {
+async function startOf(d: Driver, table: string, schema: string | null | undefined, col: string): Promise<number> {
   const r = await rowsOf(d, `select max(${d.quote(col)}) as m from ${d.qualified(table, schema)}`).catch(() => [])
   return (Number(r[0]?.m) || 0) + 1
 }
 
-async function plan(d, table, schema) {
+async function plan(d: Driver, table: string, schema?: string | null): Promise<{ columns: MockColumn[]; sample: MockSample }> {
   const cols = await columnsOf(d, table, schema)
   for (const c of cols) c.gen = suggest(c, c.unique)
-  const specs = cols.map((c) => ({ name: c.name, gen: c.gen }))
-  const sample = await sampleRows(d, { table, schema, columns: specs }, cols).catch((e) => ({ fields: [], rows: [], error: e.message }))
+  const specs = cols.map((c) => ({ name: c.name, gen: c.gen! }))
+  const sample: MockSample = await sampleRows(d, { table, schema, columns: specs }, cols).catch((e) => ({ fields: [], rows: [], error: e.message }))
   return { columns: cols, sample }
 }
 
 // One generator per column; they keep their state (sequences, unique
 // counters) across batches.
-async function buildGens(d, args, specs, cols) {
+async function buildGens(d: Driver, args: MockArgs, specs: ColumnSpec[], cols: MockColumn[]): Promise<(() => unknown)[]> {
   const nullRate = args.nullRate ?? 0.05
-  const out = []
+  const out: (() => unknown)[] = []
   for (const s of specs) {
-    const col = cols.find((c) => c.name === s.name) || {}
-    const ctx = { size: col.size, unique: col.unique }
+    const col: Partial<MockColumn> = cols.find((c) => c.name === s.name) || {}
+    const ctx: GenContext = { size: col.size, unique: col.unique }
     if (s.gen.kind === 'fk') {
       ctx.fk = await fkValues(d, col, args.schema).catch(() => [])
       if (!ctx.fk.length && !col.nullable) throw new Error(t('{column} referencia {target}, que está vazia: gere dados lá primeiro', { column: col.name, target: col.references }))
@@ -206,15 +260,15 @@ async function buildGens(d, args, specs, cols) {
   return out
 }
 
-async function sampleRows(d, args, cols) {
+async function sampleRows(d: Driver, args: MockArgs, cols?: MockColumn[]): Promise<MockSample> {
   cols ||= await columnsOf(d, args.table, args.schema)
   const specs = args.columns.filter((s) => s.gen && s.gen.kind !== 'skip')
   const gens = await buildGens(d, args, specs, cols)
-  const show = (v) => (v instanceof Uint8Array ? `\\x${Buffer.from(v).toString('hex')}` : v)
+  const show = (v: unknown) => (v instanceof Uint8Array ? `\\x${Buffer.from(v).toString('hex')}` : v)
   return { fields: specs.map((s) => s.name), rows: Array.from({ length: 8 }, () => gens.map((g) => show(g()))) }
 }
 
-async function generate(d, args, job) {
+async function generate(d: Driver, args: MockArgs, job: Job): Promise<{ rows: number; table: string }> {
   const count = Math.max(1, Math.min(10_000_000, Math.floor(Number(args.count) || 0)))
   const cols = await columnsOf(d, args.table, args.schema)
   const specs = args.columns.filter((s) => s.gen && s.gen.kind !== 'skip')
@@ -236,6 +290,6 @@ async function generate(d, args, job) {
 }
 
 // Sample rows for the dialog's preview with the user's choices.
-const preview = (d, args) => sampleRows(d, args)
+const preview = (d: Driver, args: MockArgs): Promise<MockSample> => sampleRows(d, args)
 
-module.exports = { plan, preview, generate, suggest, makeGen }
+export { plan, preview, generate, suggest, makeGen }

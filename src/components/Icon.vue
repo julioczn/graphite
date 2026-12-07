@@ -1,7 +1,7 @@
-<script setup>
+<script setup lang="ts">
 // Inline stroke icons (no icon font, works offline).
 const props = defineProps({ name: String, size: { type: Number, default: 16 } })
-const P = {
+const P: Record<string, string> = {
   database: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zm0 0v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
   table: 'M3 5h18v14H3zM3 10h18M3 15h18M9 10v9',
   view: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zm10-3a3 3 0 100 6 3 3 0 000-6z',
@@ -83,7 +83,7 @@ const P = {
 <template>
   <svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor"
        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
-    <path :d="P[props.name] || ''" />
+    <path :d="P[props.name!] || ''" />
   </svg>
 </template>
 

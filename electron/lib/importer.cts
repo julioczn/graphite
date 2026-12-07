@@ -6,17 +6,56 @@
 //         table, schema, create: bool, mapping: [{ source: index, target: name, type? }],
 //         mode: 'append' | 'truncate', emptyAsNull, nullText, decimal: '.' | ',', dates: 'ymd' | 'dmy' | 'mdy',
 //         atomic: bool, skipErrors: bool }
-const fileread = require('./fileread.cjs')
-const { writer, inTransaction } = require('./writer.cjs')
-const { canonicalType } = require('../../shared/ddl.mjs')
-const ddl = require('../../shared/ddl.mjs')
-const { t } = require('../../shared/i18n.mjs')
+import * as fileread from './fileread.cts'
+import { writer, inTransaction } from './writer.cts'
+import { canonicalType } from '../../shared/ddl.mts'
+import * as ddl from '../../shared/ddl.mts'
+import type { CanonicalType } from '../../shared/ddl.mts'
+import { t } from '../../shared/i18n.mts'
+import type { Driver } from '../drivers/types.cts'
+import type { Job } from './jobs.cts'
+
+/** How the file is read (format, delimiter, header, sheet, encoding): see fileread.cts. */
+export type ReadOptions = NonNullable<Parameters<typeof fileread.open>[1]>
+
+/** How text values become what a column expects. */
+export interface ConvertOptions {
+  emptyAsNull?: boolean
+  nullText?: string | null
+  decimal?: string
+  dates?: string
+}
+
+export interface ImportMapping {
+  /** Index of the file's column. */
+  source: number | null | undefined
+  target: string
+  type?: string
+}
+
+export type ImportArgs = ReadOptions & ConvertOptions & {
+  file: string
+  table: string
+  schema?: string | null
+  create?: boolean
+  mapping: ImportMapping[]
+  mode?: 'append' | 'truncate' | string
+  atomic?: boolean
+  skipErrors?: boolean
+}
+
+export interface ImportRowError {
+  line: number
+  message: string
+}
+
+export type Converter = (v: unknown) => unknown
 
 const TRUE = new Set(['true', 't', '1', 'yes', 'y', 'sim', 's', 'verdadeiro', 'x', 'on'])
 const FALSE = new Set(['false', 'f', '0', 'no', 'n', 'não', 'nao', 'falso', '', 'off'])
 
 // "1.234,56" / "1,234.56" → "1234.56" following the chosen decimal mark.
-function number(v, decimal) {
+function number(v: unknown, decimal: string | undefined): string {
   let s = String(v).trim().replace(/\s/g, '')
   if (decimal === ',') s = s.replace(/\./g, '').replace(',', '.')
   else s = s.replace(/,/g, '')
@@ -24,7 +63,7 @@ function number(v, decimal) {
 }
 
 // 31/12/2024 [10:00] → 2024-12-31 [10:00] for dmy / mdy files.
-function date(v, order) {
+function date(v: string, order: string | undefined): string {
   const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(.*)$/.exec(String(v).trim())
   if (!m || order === 'ymd') return v
   const [d, mo] = order === 'dmy' ? [m[1], m[2]] : [m[2], m[1]]
@@ -32,7 +71,7 @@ function date(v, order) {
 }
 
 // A converter per target column, from its type.
-function converter(type, opts) {
+function converter(type: string | null | undefined, opts: ConvertOptions): Converter {
   const kind = canonicalType(type).kind
   return (v) => {
     if (v === null || v === undefined) return null
@@ -69,11 +108,11 @@ function converter(type, opts) {
 }
 
 // Guess column types from sample values (for "create table").
-function inferTypes(fields, rows, opts = {}) {
-  return fields.map((_, i) => {
+function inferTypes(fields: readonly unknown[], rows: readonly (readonly unknown[])[], opts: { decimal?: string } = {}): CanonicalType[] {
+  return fields.map((_, i): CanonicalType => {
     const values = rows.map((r) => r[i]).filter((v) => v !== null && v !== undefined && v !== '')
     if (!values.length) return { kind: 'text' }
-    const all = (re) => values.every((v) => typeof v === 'number' ? re === 'num' : re.test(String(v).trim()))
+    const all = (re: RegExp | 'num') => values.every((v) => typeof v === 'number' ? re === 'num' : (re as RegExp).test(String(v).trim()))
     if (values.every((v) => typeof v === 'boolean') || all(/^(true|false|t|f|yes|no|sim|não)$/i)) return { kind: 'bool' }
     const nums = values.map((v) => (typeof v === 'number' ? String(v) : number(v, opts.decimal)))
     if (nums.every((s) => /^[-+]?\d+$/.test(s))) {
@@ -98,7 +137,7 @@ function inferTypes(fields, rows, opts = {}) {
 
 // Decimal mark and date order the file seems to use (1.234,56 and 31/12/2024
 // in Brazil, 1,234.56 and 12/31/2024 in the US).
-function detectLocale(rows) {
+function detectLocale(rows: readonly (readonly unknown[])[]): { decimal: ',' | '.'; dates: 'ymd' | 'dmy' | 'mdy' } {
   let comma = 0
   let dot = 0
   let dmy = 0
@@ -122,14 +161,14 @@ function detectLocale(rows) {
   return { decimal, dates }
 }
 
-async function preview(file, opts) {
+async function preview(file: string, opts: ReadOptions & { decimal?: string; dates?: string }) {
   const p = await fileread.preview(file, opts, 200)
   const loc = detectLocale(p.rows)
   const decimal = opts.decimal && opts.decimal !== 'auto' ? opts.decimal : loc.decimal
   return { ...p, decimal, dates: opts.dates && opts.dates !== 'auto' ? opts.dates : loc.dates, types: inferTypes(p.fields, p.rows, { decimal }), rows: p.rows.slice(0, 50) }
 }
 
-async function importFile(d, args, job) {
+async function importFile(d: Driver, args: ImportArgs, job: Job): Promise<{ rows: number; errors: ImportRowError[]; table: string }> {
   const src = await fileread.open(args.file, args)
   const mapping = args.mapping.filter((m) => m.target && m.source !== null && m.source !== undefined)
   if (!mapping.length) throw new Error(t('Nenhuma coluna mapeada'))
@@ -140,12 +179,12 @@ async function importFile(d, args, job) {
     for (const sql of ddl.createTable(d.dialect, { name: args.table, schema: args.schema, columns })) await d.execute(sql.replace(/;$/, ''))
   }
   const cols = await d.listColumns(args.table, args.schema || undefined)
-  const typeOf = new Map(cols.map((c) => [c.name, c.type]))
+  const typeOf = new Map<string, string>(cols.map((c) => [c.name, c.type]))
   for (const m of mapping) if (!typeOf.has(m.target)) throw new Error(t('A coluna {column} não existe em {table}', { column: m.target, table: args.table }))
   const convert = mapping.map((m) => converter(m.type && args.create ? m.type : typeOf.get(m.target), args))
   const w = writer(d, { table: args.table, schema: args.schema, columns: mapping.map((m) => m.target) })
 
-  const errors = []
+  const errors: ImportRowError[] = []
   let line = args.header === false ? 0 : 1
   let written = 0
   job.plan([args.table], { [args.table]: 0 })
@@ -155,13 +194,13 @@ async function importFile(d, args, job) {
     if (args.mode === 'truncate') await d.execute(`delete from ${target}`)
     for await (const batch of src.rows()) {
       job.check()
-      const rows = []
-      const lines = []
+      const rows: unknown[][] = []
+      const lines: number[] = []
       for (const raw of batch.rows) {
         line++
-        if (raw.every((v) => v === null || v === '')) continue
+        if (raw.every((v: unknown) => v === null || v === '')) continue
         try {
-          rows.push(mapping.map((m, i) => convert[i](raw[m.source])))
+          rows.push(mapping.map((m, i) => convert[i](raw[m.source!])))
           lines.push(line)
         } catch (e) {
           if (!args.skipErrors) throw new Error(t('Linha {line}: {error}', { line, error: e.message }))
@@ -190,4 +229,4 @@ async function importFile(d, args, job) {
   return { rows: written, errors, table: args.table }
 }
 
-module.exports = { preview, importFile, inferTypes, converter }
+export { preview, importFile, inferTypes, converter }

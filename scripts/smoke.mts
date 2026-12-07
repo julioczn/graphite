@@ -7,7 +7,8 @@
 //   node scripts/smoke.mts <path to the app executable> [extra app args…]
 // With SMOKE_ATTACH=1 it doesn't start anything and checks an app already
 // listening on port 9555 (a package installed in a Linux container).
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import type { Readable } from 'node:stream'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,23 +23,23 @@ const PORT = 9555
 const profile = attach ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-smoke-'))
 // attached: the app runs elsewhere (a container), where /tmp exists too
 const dbDir = attach ? '/tmp' : fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-smoke-db-'))
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 let output = ''
-const child = attach
+const child: ChildProcessByStdio<null, Readable, Readable> | null = attach
   ? null
   : spawn(exe, [`--remote-debugging-port=${PORT}`, ...extra], {
-      env: { ...process.env, GRAPHITE_PROFILE_DIR: profile },
+      env: { ...process.env, GRAPHITE_PROFILE_DIR: profile! },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-child?.stdout.on('data', (d) => (output += d))
-child?.stderr.on('data', (d) => (output += d))
+child?.stdout.on('data', (d: Buffer) => (output += d))
+child?.stderr.on('data', (d: Buffer) => (output += d))
 child?.on('exit', (code) => {
   if (!done) fail(`app exited early with code ${code}`)
 })
 
 let done = false
-function fail(msg) {
+function fail(msg: string): never {
   done = true
   console.error(`SMOKE FAIL: ${msg}\n--- app output ---\n${output.slice(-4000)}`)
   try {
@@ -49,10 +50,16 @@ function fail(msg) {
 const LIMIT = attach ? 600 : 120 // seconds; a container first installs the package
 setTimeout(() => fail(`timed out after ${LIMIT} s`), LIMIT * 1000).unref()
 
-async function page() {
+// A DevTools target, from /json/list.
+interface Target {
+  type: string
+  webSocketDebuggerUrl: string
+}
+
+async function page(): Promise<Target> {
   for (let i = 0; i < LIMIT * 2; i++) {
     try {
-      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()
+      const list = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()) as Target[]
       const p = list.find((t) => t.type === 'page')
       if (p) return p
     } catch {}
@@ -65,13 +72,26 @@ const target = await page()
 const ws = new WebSocket(target.webSocketDebuggerUrl)
 await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)))
 let id = 0
-const wait = new Map()
+// A reply to Runtime.evaluate (Chrome DevTools Protocol).
+interface CdpReply {
+  id: number
+  result?: {
+    result?: { value?: unknown }
+    exceptionDetails?: { text: string; exception?: { description?: string } }
+  }
+}
+// What the expression gave back: a JSON value from the page (or the error).
+interface EvalResult {
+  error?: string
+  value?: any
+}
+const wait = new Map<number, (d: CdpReply) => void>()
 ws.onmessage = (m) => {
-  const d = JSON.parse(m.data)
+  const d: CdpReply = JSON.parse(m.data)
   wait.get(d.id)?.(d)
 }
-const ev = (expression) =>
-  new Promise((resolve) => {
+const ev = (expression: string) =>
+  new Promise<EvalResult>((resolve) => {
     const i = ++id
     wait.set(i, (d) => {
       const r = d.result
@@ -80,7 +100,7 @@ const ev = (expression) =>
     })
     ws.send(JSON.stringify({ id: i, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
   })
-async function check(name, expression, ok) {
+async function check(name: string, expression: string, ok: (v: any) => boolean): Promise<void> {
   const r = await ev(expression)
   if (r.error || !ok(r.value)) fail(`${name}: ${r.error || JSON.stringify(r.value)}`)
   console.log(`ok  ${name}: ${JSON.stringify(r.value)}`)
@@ -97,7 +117,7 @@ console.log('ok  window rendered')
 await check('app version', `graphite.appInfo().then((i) => i.version)`, (v) => /^\d+\.\d+\.\d+/.test(v))
 await check('local database (workspaces)', `graphite.call('app/workspaces').then((l) => l.length)`, (n) => n >= 1)
 await check('passwords encrypt and decrypt', `graphite.encrypt('s3cret').then(graphite.decrypt)`, (v) => v === 's3cret')
-const run = (config) =>
+const run = (config: Record<string, unknown>) =>
   `(async () => { const c = await graphite.call('conn/open', { config: ${JSON.stringify(config)} });
      const r = await graphite.call('query/run', { sId: c.sId, sql: 'select 41 + 1 as answer' });
      await graphite.call('conn/close', { sId: c.sId });
@@ -115,6 +135,6 @@ done = true
 ws.close()
 child?.kill()
 await sleep(1000)
-if (!attach) for (const d of [profile, dbDir]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
+if (!attach) for (const d of [profile!, dbDir]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
 console.log('SMOKE OK')
 process.exit(0)

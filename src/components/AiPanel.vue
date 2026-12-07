@@ -1,25 +1,30 @@
-<script setup>
+<script setup lang="ts">
 // Assistant chat, docked on the right of the workspace.
 import { ref, computed, watch, nextTick } from 'vue'
 import { ai, ask, stopChat, resetChat, insertIntoEditor, openInNewTab, copyText } from '../lib/ai'
+import type { ChatItem, ChatPart } from '../lib/ai'
 import { store } from '../lib/store'
 import { renderMarkdown } from '../lib/markdown'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 
+type ToolPart = Extract<ChatPart, { type: 'tool' }>
+/** The arguments the model passed to a tool (run_query, describe_table…). */
+type ToolInput = { sql?: string; table?: string } | null | undefined
+
 const input = ref('')
-const box = ref(null)
-const list = ref(null)
+const box = ref<HTMLTextAreaElement | null>(null)
+const list = ref<HTMLDivElement | null>(null)
 
 const a = computed(() => ai.settings?.assistant)
-const keyIdOf = (p, url) => (p === 'anthropic' ? 'anthropic' : (() => { try { return 'openai:' + new URL(url).origin } catch { return 'openai:' + (url || '') } })())
+const keyIdOf = (p: string, url: string) => (p === 'anthropic' ? 'anthropic' : (() => { try { return 'openai:' + new URL(url).origin } catch { return 'openai:' + (url || '') } })())
 const configured = computed(() => {
   if (!a.value?.model) return false
   if (a.value.provider === 'anthropic') return (a.value.keyIds || []).includes('anthropic')
   return !!a.value.baseUrl
 })
 const modelLabel = computed(() => a.value?.model || '')
-const tab = computed(() => store.session?.tabs.find((x) => x.id === store.session.activeTabId))
+const tab = computed(() => store.session?.tabs.find((x) => x.id === store.session!.activeTabId))
 const hasEditorSql = computed(() => tab.value?.type === 'query' && !!tab.value.sql?.trim())
 
 const suggestions = computed(() => [
@@ -29,7 +34,7 @@ const suggestions = computed(() => [
   t('Escreva uma consulta com os 10 clientes que mais compraram'),
 ])
 
-function toolLabel(name) {
+function toolLabel(name: string) {
   switch (name) {
     case 'list_connections': return t('listou conexões')
     case 'list_schemas': return t('listou schemas')
@@ -41,14 +46,14 @@ function toolLabel(name) {
   }
 }
 
-function toolTitle(p) {
+function toolTitle(p: ToolPart) {
   if (p.name === 'run_query' && p.done) {
     if (p.status === 'rejected') return t('SQL recusado por você — nada foi executado')
     if (p.status === 'approved') return t('executou SQL (aprovado por você)')
     if (p.status === 'error') return t('SQL com erro')
   }
   if (p.name === 'run_query' && !p.done) return t('executando SQL…')
-  const what = p.input?.table || ''
+  const what = (p.input as ToolInput)?.table || ''
   return `${toolLabel(p.name)}${what ? ' · ' + what : ''}`
 }
 
@@ -59,7 +64,7 @@ async function send(text = input.value) {
   await ask(text)
 }
 
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     send()
@@ -78,11 +83,11 @@ function autosize() {
 // Keep the latest message in view while it streams, unless the user scrolled up.
 let stick = true
 function onScroll() {
-  const el = list.value
+  const el = list.value!
   stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40
 }
 watch(() => {
-  const last = ai.chat.items[ai.chat.items.length - 1]
+  const last: (ChatItem & { parts?: ChatPart[] }) | undefined = ai.chat.items[ai.chat.items.length - 1]
   return [ai.chat.items.length, last?.parts?.length, last?.parts?.[last.parts.length - 1]?.text?.length, ai.chat.status]
 }, () => nextTick(() => {
   if (stick && list.value) list.value.scrollTop = list.value.scrollHeight
@@ -101,7 +106,7 @@ function openSettings(tabId = 'assistant') {
     <header>
       <Icon name="sparkle" :size="15" />
       <span class="title">{{ t('Assistente') }}</span>
-      <span v-if="configured" class="model" :title="a.provider === 'anthropic' ? 'Anthropic' : a.baseUrl">{{ modelLabel }}</span>
+      <span v-if="configured" class="model" :title="a!.provider === 'anthropic' ? 'Anthropic' : a!.baseUrl">{{ modelLabel }}</span>
       <span class="grow" />
       <button class="btn ghost icon sm" :title="t('Nova conversa')" :disabled="ai.chat.busy || !ai.chat.items.length" @click="resetChat"><Icon name="newChat" :size="14" /></button>
       <button class="btn ghost icon sm" :title="t('Configurar AI')" @click="openSettings()"><Icon name="settings" :size="14" /></button>
@@ -151,7 +156,7 @@ function openSettings(tabId = 'assistant') {
                   <span v-if="!p.done" class="spin" /><Icon v-else :name="p.status === 'rejected' ? 'close' : p.ok ? 'check' : 'alert'" :size="11" />
                   {{ toolTitle(p) }}
                 </summary>
-                <pre v-if="p.input?.sql" class="tool-sql">{{ p.input.sql }}</pre>
+                <pre v-if="(p.input as ToolInput)?.sql" class="tool-sql">{{ (p.input as ToolInput)!.sql }}</pre>
                 <pre v-if="p.text" class="tool-out">{{ p.text }}</pre>
               </details>
               <div v-else-if="p.type === 'error'" class="err-msg"><Icon name="alert" :size="13" /> {{ p.text }}</div>

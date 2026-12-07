@@ -8,10 +8,85 @@ import { call, bridge } from './api'
 import { t } from './i18n'
 import { toast } from './store'
 
+// --- types ---------------------------------------------------------------------------
+
+/** A snippet of the workspace (Meus snippets). */
+export interface Snippet {
+  trigger: string
+  title?: string
+  body: string
+}
+
+/** Where a workspace syncs to on GitHub. */
+export interface WorkspaceRemote {
+  repo: string
+  branch?: string | null
+  dir: string
+  auto?: boolean
+  lastSha?: string | null
+  lastSyncAt?: string
+  lastError?: string | null
+}
+
+/** A workspace as app/workspaces lists it. */
+export interface Workspace {
+  id: number
+  uid: string
+  name: string
+  connections: number
+  queries: number
+  snippets: Snippet[]
+  remote: WorkspaceRemote | null
+  [key: string]: any
+}
+
+/** A workspace found in a GitHub repository (localId: the local copy, if any). */
+export interface RemoteWorkspace {
+  repo: string
+  branch?: string
+  dir: string
+  name: string
+  connections: number
+  queries: number
+  localId?: number | null
+}
+
+/** GitHub sign-in state (electron/github-sync.cts). */
+export interface GithubState {
+  login: string | null
+  method: 'app' | 'token' | null
+  deviceFlow: boolean
+  installUrl: string | null
+  pending: { userCode: string; uri: string } | null
+}
+
+export type WorkspaceDialog = 'github' | 'snippets' | 'tools' | { type: 'name'; id?: number; name: string } | null
+
+/** The sync result workspaces.sync answers. */
+export interface SyncResult {
+  pulled?: boolean
+  pushed?: boolean
+  conflicts: string[]
+  [key: string]: any
+}
+
+export interface WorkspacesState {
+  list: Workspace[]
+  activeId: number | null
+  version: number
+  github: GithubState
+  syncing: Record<number, boolean>
+  remote: RemoteWorkspace[]
+  dialog: WorkspaceDialog
+  snippetDraft: string | null
+}
+
 const KEY = 'graphite.workspace'
+// GraphiteBridge types workspace ids as strings, but they are numbers
+// (app/workspaces); remoteList() without a repository lists every reachable one.
 const api = () => bridge.workspaces
 
-export const workspaces = reactive({
+export const workspaces = reactive<WorkspacesState>({
   list: [],
   activeId: null,
   version: 0, // bumped when the active workspace's contents change elsewhere (sync, import)
@@ -24,12 +99,12 @@ export const workspaces = reactive({
 
 export const activeWorkspace = () => workspaces.list.find((w) => w.id === workspaces.activeId) || workspaces.list[0] || null
 export const activeId = () => activeWorkspace()?.id ?? 1
-const clean = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+const clean = (e: any) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export async function loadWorkspaces() {
   workspaces.list = await call('app/workspaces')
   if (!workspaces.list.some((w) => w.id === workspaces.activeId)) {
-    let stored = null
+    let stored: number | null = null
     try {
       stored = Number(localStorage.getItem(KEY))
     } catch {}
@@ -37,7 +112,7 @@ export async function loadWorkspaces() {
   }
 }
 
-export function setActive(id) {
+export function setActive(id: number) {
   workspaces.activeId = id
   try {
     localStorage.setItem(KEY, String(id))
@@ -50,16 +125,16 @@ export function touched(id = activeId()) {
   if (workspaces.list.find((w) => w.id === id)?.remote) api().touched(id)
 }
 
-export async function saveWorkspace(id, name) {
-  const newId = await call('app/saveWorkspace', { workspace: { id, name } })
+export async function saveWorkspace(id: number | null | undefined, name: string) {
+  const newId = await call<number>('app/saveWorkspace', { workspace: { id, name } })
   await loadWorkspaces()
   if (!id) setActive(newId)
   else touched(id)
   return newId
 }
 
-export async function deleteWorkspace(id) {
-  const w = workspaces.list.find((x) => x.id === id)
+export async function deleteWorkspace(id: number) {
+  const w = workspaces.list.find((x) => x.id === id)!
   const what = t('{connections} conexões e {queries} consultas salvas', { connections: w.connections, queries: w.queries })
   if (!confirm(t('Excluir o workspace "{name}" e tudo o que ele tem ({what})? Isso não apaga nada no GitHub.', { name: w.name, what }))) return
   try {
@@ -71,7 +146,7 @@ export async function deleteWorkspace(id) {
   setActive(workspaces.list[0].id)
 }
 
-export async function exportWorkspace(id, format) {
+export async function exportWorkspace(id: number, format?: string) {
   try {
     const file = await api().exportFile(id, format)
     if (file) toast(t('Workspace exportado: {file}', { file }), 'success', 5000)
@@ -86,15 +161,15 @@ export async function importWorkspace() {
     if (!id) return
     await loadWorkspaces()
     setActive(id)
-    toast(t('Workspace importado: {name}. Informe as senhas ao conectar.', { name: activeWorkspace().name }), 'success', 6000)
+    toast(t('Workspace importado: {name}. Informe as senhas ao conectar.', { name: activeWorkspace()!.name }), 'success', 6000)
   } catch (e) {
     toast(clean(e), 'error', 8000)
   }
 }
 
-export async function saveSnippets(snippets) {
+export async function saveSnippets(snippets: Snippet[]) {
   const id = activeId()
-  const saved = await call('app/saveSnippets', { id, snippets })
+  const saved = await call<Snippet[]>('app/saveSnippets', { id, snippets })
   const w = workspaces.list.find((x) => x.id === id)
   if (w) w.snippets = saved
   touched(id)
@@ -103,10 +178,10 @@ export async function saveSnippets(snippets) {
 
 // --- GitHub ----------------------------------------------------------------------
 
-export async function syncNow(id = activeId(), { quiet = false } = {}) {
+export async function syncNow(id = activeId(), { quiet = false }: { quiet?: boolean } = {}): Promise<SyncResult> {
   workspaces.syncing[id] = true
   try {
-    const r = await api().sync(id)
+    const r: SyncResult = await api().sync(id)
     if (r.conflicts.length) toast(t('Editado aqui e no GitHub ao mesmo tempo, mantive as duas versões: {names}', { names: r.conflicts.join(', ') }), 'info', 9000)
     else if (!quiet) toast(r.pulled || r.pushed ? t('Workspace sincronizado com o GitHub') : t('Workspace já está em dia com o GitHub'), 'success')
     return r
@@ -121,9 +196,9 @@ export async function syncNow(id = activeId(), { quiet = false } = {}) {
 // Workspaces in the repository that aren't on this machine yet (pushed from another one).
 export const remoteOnly = () => workspaces.remote.filter((r) => !r.localId)
 
-export async function openRemote(r) {
+export async function openRemote(r: RemoteWorkspace) {
   try {
-    const { id, existed } = await api().openRemote(r.repo, r.dir)
+    const { id, existed }: { id: number; existed: boolean } = await api().openRemote(r.repo, r.dir)
     await loadWorkspaces()
     setActive(id)
     if (!existed) toast(t('Workspace "{name}" trazido do GitHub. Informe as senhas ao conectar.', { name: activeWorkspace()?.name || r.name }), 'success', 6000)
@@ -136,26 +211,26 @@ export async function openRemote(r) {
 export const github = {
   login: () => api().githubLogin().catch((e) => toast(clean(e), 'error', 8000)),
   cancel: () => api().githubCancel(),
-  token: (tok) => api().githubToken(tok),
+  token: (tok: string) => api().githubToken(tok),
   logout: () => api().githubLogout(),
   repos: () => api().repos(),
-  remoteIn: (repo) => api().remoteList(repo),
-  scan: () => api().remoteScan().then((list) => (workspaces.remote = list)),
-  link: (id, repo, dir) => api().link(id, repo, dir),
-  unlink: (id) => api().unlink(id),
-  setAuto: (id, on) => api().setAuto(id, on),
-  open: (url) => api().open(url),
+  remoteIn: (repo: string) => api().remoteList(repo),
+  scan: () => api().remoteScan().then((list: RemoteWorkspace[]) => (workspaces.remote = list)),
+  link: (id: number, repo: string, dir: string) => api().link(id, repo, dir),
+  unlink: (id: number) => api().unlink(id),
+  setAuto: (id: number, on: boolean) => api().setAuto(id, on),
+  open: (url: string) => api().open(url),
 }
 export { clean as cleanError }
 
 export async function initWorkspaces() {
   await loadWorkspaces()
   workspaces.github = await api().github()
-  api().on('github', (s) => (workspaces.github = s))
-  api().on('error', (msg) => toast(msg, 'error', 8000))
+  api().on('github', (s: GithubState) => (workspaces.github = s))
+  api().on('error', (msg: string) => toast(msg, 'error', 8000))
   workspaces.remote = await api().remoteList()
   let told = false
-  api().on('remote', (list) => {
+  api().on('remote', (list: RemoteWorkspace[]) => {
     workspaces.remote = list
     const n = remoteOnly().length
     // Tell once per session: the list sits in the workspace menu.
@@ -164,11 +239,11 @@ export async function initWorkspaces() {
       toast(t('{n} workspace no GitHub ainda não está nesta máquina. Abra pelo menu de workspaces.|{n} workspaces no GitHub ainda não estão nesta máquina. Abra pelo menu de workspaces.', { n }), 'info', 8000)
     }
   })
-  api().on('syncing', ({ id, on }) => {
+  api().on('syncing', ({ id, on }: { id: number; on: boolean }) => {
     if (on) workspaces.syncing[id] = true
     else delete workspaces.syncing[id]
   })
-  api().on('changed', async (d) => {
+  api().on('changed', async (d: { id: number; remoteOnly?: boolean; pulled?: boolean }) => {
     await loadWorkspaces()
     if (d.id === workspaces.activeId && !d.remoteOnly && d.pulled) workspaces.version++
   })

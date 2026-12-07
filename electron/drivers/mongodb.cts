@@ -7,19 +7,53 @@
 //   are shown as Extended JSON; BSON scalars as readable text.
 // - Columns of a collection are inferred from a sample of documents.
 // - No grid editing yet (caps.transactions = false); AI queries need approval.
-const { MongoClient, ObjectId, Decimal128, Long, Int32, Double, Binary, UUID, BSONRegExp, Timestamp, BSON } = require('mongodb')
+import { MongoClient, ObjectId, Decimal128, Long, Int32, Double, Binary, UUID, BSONRegExp, Timestamp, BSON } from 'mongodb'
+import type { AggregateOptions, AggregationCursor, ClientSession, Db, Document, FindCursor, Sort } from 'mongodb'
+import type { PeerCertificate } from 'node:tls'
+import { parseCommand, parseValue } from '../lib/mongoshell.cts'
+import type { MongoCommand } from '../lib/mongoshell.cts'
+import { t } from '../../shared/i18n.mts'
+import type { ColumnInfo, Driver, DriverConfig, ExecResult, IndexInfo, RowsResult, SchemaInfo, SchemaMap, StreamOptions, TableInfo } from './types.cts'
 const { EJSON } = BSON
-const { parseCommand, parseValue } = require('../lib/mongoshell.cjs')
-const { t } = require('../../shared/i18n.mjs')
+
+/** A db.<collection>.<method>(…) command. */
+type CollCommand = Extract<MongoCommand, { kind: 'coll' }>
+
+/** Documents as grid columns and rows. */
+interface Grid {
+  fields: string[]
+  rows: unknown[][]
+}
+
+/** A staged grid edit, as the renderer sends it. */
+interface GridChange {
+  kind: 'update' | 'delete'
+  table: string
+  schema?: string | null
+  pk: Record<string, unknown>
+  column: string
+  value: string | null
+}
+
+interface PageOptions {
+  table: string
+  schema?: string | null
+  limit: number
+  offset: number
+  orderBy?: string
+  dir?: string
+  where?: string
+}
 
 const SYSTEM_DBS = new Set(['admin', 'local', 'config'])
 const SAMPLE = 100
 
 // One BSON value as a grid cell.
-function cell(v) {
+function cell(v: unknown): unknown {
   if (v === null || v === undefined) return null
   if (v instanceof ObjectId) return v.toHexString()
-  if (v instanceof Date) return isNaN(v) ? String(v) : v.toISOString()
+  // isNaN coerces the Date to its time value.
+  if (v instanceof Date) return isNaN(v as unknown as number) ? String(v) : v.toISOString()
   if (v instanceof Decimal128 || v instanceof Long) return v.toString()
   if (v instanceof Int32 || v instanceof Double) return v.valueOf()
   if (v instanceof UUID) return v.toHexString()
@@ -30,7 +64,7 @@ function cell(v) {
   return v
 }
 
-function bsonType(v) {
+function bsonType(v: unknown): string {
   if (v === null || v === undefined) return 'null'
   if (Array.isArray(v)) return 'array'
   if (v instanceof ObjectId) return 'objectId'
@@ -38,16 +72,16 @@ function bsonType(v) {
   if (v instanceof Decimal128) return 'decimal'
   if (v instanceof Long) return 'long'
   if (v instanceof Binary || v instanceof UUID) return 'binData'
-  if (typeof v === 'object') return v._bsontype ? v._bsontype.toLowerCase() : 'object'
+  if (typeof v === 'object') return (v as { _bsontype?: string })._bsontype ? (v as { _bsontype: string })._bsontype.toLowerCase() : 'object'
   return typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'double') : typeof v
 }
 
 // Documents → { fields, rows }: _id first, then fields in first-seen order
 // (or the given field list, so every batch of an export has the same columns).
-function toGrid(docs, fixed = null) {
+function toGrid(docs: Document[], fixed: string[] | null = null): Grid {
   const fields = fixed ? [...fixed] : []
   if (!fixed) {
-    const seen = new Set()
+    const seen = new Set<string>()
     for (const d of docs) for (const k of Object.keys(d)) if (!seen.has(k)) { seen.add(k); fields.push(k) }
     const i = fields.indexOf('_id')
     if (i > 0) fields.unshift(...fields.splice(i, 1))
@@ -56,29 +90,29 @@ function toGrid(docs, fixed = null) {
 }
 
 // Every top-level field name a pipeline produces, computed by the server.
-const KEYS = [
+const KEYS: Document[] = [
   { $project: { k: { $objectToArray: '$$ROOT' } } },
   { $unwind: '$k' },
   { $group: { _id: null, keys: { $addToSet: '$k.k' } } },
 ]
-const keyOrder = (keys) => ['_id', ...keys.filter((k) => k !== '_id').sort()].filter((k) => k !== '_id' || keys.includes('_id'))
+const keyOrder = (keys: string[]): string[] => ['_id', ...keys.filter((k) => k !== '_id').sort()].filter((k) => k !== '_id' || keys.includes('_id'))
 
-const one = (label, value) => ({ fields: [label], rows: [[cell(value)]] })
+const one = (label: string, value: unknown): Grid => ({ fields: [label], rows: [[cell(value)]] })
 
 // An _id typed in the grid (24 hex chars → ObjectId, digits → number).
-function idFrom(v) {
+function idFrom(v: unknown): unknown {
   if (typeof v === 'string' && /^[0-9a-f]{24}$/i.test(v)) return new ObjectId(v)
   return v
 }
 
 // Text edited in the grid → a value of the field's original BSON type.
-function typed(original, text) {
+function typed(original: unknown, text: string | null | undefined): unknown {
   if (text === null || text === undefined) return null
-  const bad = (kind) => { throw new Error(t('Valor inválido para um campo {kind}: {value}', { kind, value: text })) }
+  const bad = (kind: string): never => { throw new Error(t('Valor inválido para um campo {kind}: {value}', { kind, value: text })) }
   if (original === null || original === undefined) return text
   if (typeof original === 'number') { const n = Number(text); return Number.isFinite(n) && String(text).trim() !== '' ? n : bad('number') }
   if (typeof original === 'boolean') return /^(true|false)$/i.test(text) ? /^true$/i.test(text) : bad('boolean')
-  if (original instanceof Date) { const d = new Date(text); return isNaN(d) ? bad('date') : d }
+  if (original instanceof Date) { const d = new Date(text); return isNaN(d as unknown as number) ? bad('date') : d }
   if (original instanceof ObjectId) return /^[0-9a-f]{24}$/i.test(text) ? new ObjectId(text) : bad('objectId')
   if (original instanceof Decimal128) { try { return Decimal128.fromString(String(text).trim()) } catch { return bad('decimal') } }
   if (original instanceof Long) return /^-?\d+$/.test(String(text).trim()) ? Long.fromString(String(text).trim()) : bad('long')
@@ -90,25 +124,31 @@ function typed(original, text) {
   return String(text)
 }
 
-class MongoDriver {
-  constructor(config) {
+class MongoDriver implements Driver {
+  declare config: DriverConfig
+  declare dialect: string
+  declare client: MongoClient | null
+  declare dbName: string
+  declare shown: { key: string, docs: Map<string, Document> } | undefined
+
+  constructor(config: DriverConfig) {
     this.config = config
     this.dialect = 'mongo'
   }
 
-  quote(id) {
+  quote(id: string): string {
     return JSON.stringify(String(id))
   }
 
-  placeholder() {
+  placeholder(): string {
     return '?'
   }
 
-  qualified(table) {
+  qualified(table: string): string {
     return table
   }
 
-  async connect() {
+  async connect(): Promise<void> {
     const c = this.config
     const url = (c.url || '').trim() || 'mongodb://localhost:27017'
     this.client = new MongoClient(url, {
@@ -116,46 +156,46 @@ class MongoDriver {
       serverSelectionTimeoutMS: 10000,
       ...(c.user && { auth: { username: c.user, password: c.password || '' } }),
       // Through an SSH tunnel (127.0.0.1): TLS checks the real host name.
-      ...(c.tunnelHost && { ...(!require('node:net').isIP(c.tunnelHost) && { servername: c.tunnelHost }), checkServerIdentity: (_h, cert) => require('node:tls').checkServerIdentity(c.tunnelHost, cert) }),
+      ...(c.tunnelHost && { ...(!(require('node:net') as typeof import('node:net')).isIP(c.tunnelHost) && { servername: c.tunnelHost }), checkServerIdentity: (_h: string, cert: PeerCertificate) => (require('node:tls') as typeof import('node:tls')).checkServerIdentity(c.tunnelHost, cert) }),
     })
     await this.client.connect()
     const fromUrl = /^mongodb(?:\+srv)?:\/\/[^/]+\/([^?]+)/.exec(url)?.[1]
     this.dbName = c.database || (fromUrl && decodeURIComponent(fromUrl)) || 'test'
   }
 
-  async disconnect() {
+  async disconnect(): Promise<void> {
     await this.client?.close().catch(() => {})
     this.client = null
   }
 
-  get db() {
-    return this.client.db(this.dbName)
+  get db(): Db {
+    return this.client!.db(this.dbName)
   }
 
-  async version() {
+  async version(): Promise<string> {
     const info = await this.db.admin().command({ buildInfo: 1 })
     return 'MongoDB ' + info.version
   }
 
-  async database() {
+  async database(): Promise<string> {
     return this.dbName
   }
 
-  async listSchemas() {
+  async listSchemas(): Promise<SchemaInfo[]> {
     const r = await this.db.admin().listDatabases({ nameOnly: true }).catch(() => ({ databases: [{ name: this.dbName }] }))
     return r.databases.map((d) => ({ name: d.name, system: SYSTEM_DBS.has(d.name) })).sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  async currentSchema() {
+  async currentSchema(): Promise<string> {
     return this.dbName
   }
 
-  async useSchema(name) {
+  async useSchema(name: string): Promise<void> {
     this.dbName = name
   }
 
-  async listTables(schema) {
-    const db = this.client.db(schema ?? this.dbName)
+  async listTables(schema?: string | null): Promise<TableInfo[]> {
+    const db = this.client!.db(schema ?? this.dbName)
     const cols = await db.listCollections({}, { nameOnly: false }).toArray()
     return cols
       .filter((c) => !c.name.startsWith('system.'))
@@ -164,18 +204,18 @@ class MongoDriver {
   }
 
   // Inferred from a sample: the same field may hold several types.
-  async listColumns(table, schema) {
-    const docs = await this.client.db(schema ?? this.dbName).collection(table).find({}).limit(SAMPLE).toArray()
-    const types = new Map()
+  async listColumns(table: string, schema?: string | null): Promise<ColumnInfo[]> {
+    const docs = await this.client!.db(schema ?? this.dbName).collection(table).find({}).limit(SAMPLE).toArray()
+    const types = new Map<string, Set<string>>()
     for (const d of docs) for (const [k, v] of Object.entries(d)) {
       if (!types.has(k)) types.set(k, new Set())
-      types.get(k).add(bsonType(v))
+      types.get(k)!.add(bsonType(v))
     }
     if (!types.size) types.set('_id', new Set(['objectId']))
     const names = [...types.keys()]
     if (names.indexOf('_id') > 0) names.unshift(...names.splice(names.indexOf('_id'), 1))
     return names.map((name) => {
-      const set = types.get(name)
+      const set = types.get(name)!
       return {
         name,
         type: [...set].filter((x) => x !== 'null').join(' | ') || 'null',
@@ -189,20 +229,20 @@ class MongoDriver {
   }
 
   async schemaMap() {
-    const map = {}
+    const map: SchemaMap = {}
     for (const tb of (await this.listTables()).slice(0, 50)) map[tb.name] = (await this.listColumns(tb.name).catch(() => [])).map((c) => c.name)
     return map
   }
 
-  async listIndexes(table, schema) {
-    const ix = await this.client.db(schema ?? this.dbName).collection(table).indexes().catch(() => [])
-    return ix.map((i) => ({ name: i.name, unique: !!i.unique || i.name === '_id_', primary: i.name === '_id_', columns: Object.keys(i.key) }))
+  async listIndexes(table: string, schema?: string | null): Promise<IndexInfo[]> {
+    const ix = await this.client!.db(schema ?? this.dbName).collection(table).indexes().catch(() => [])
+    return ix.map((i) => ({ name: i.name!, unique: !!i.unique || i.name === '_id_', primary: i.name === '_id_', columns: Object.keys(i.key) }))
   }
 
   // The Structure tab: how to recreate the collection and its indexes.
-  async createScript(table, schema) {
-    const db = this.client.db(schema ?? this.dbName)
-    const info = (await db.listCollections({ name: table }).toArray())[0] || {}
+  async createScript(table: string, schema?: string | null): Promise<string> {
+    const db = this.client!.db(schema ?? this.dbName)
+    const info: { name?: string, options?: Document } = (await db.listCollections({ name: table }).toArray())[0] || {}
     const lines = [`db.createCollection(${JSON.stringify(table)}${info.options && Object.keys(info.options).length ? ', ' + EJSON.stringify(info.options, { relaxed: true }) : ''})`]
     for (const i of await db.collection(table).indexes().catch(() => [])) {
       if (i.name === '_id_') continue
@@ -212,17 +252,17 @@ class MongoDriver {
     return lines.join('\n')
   }
 
-  filterOf(where) {
+  filterOf(where: string | undefined): Document {
     if (!where) return {}
     const f = parseValue(where)
     if (!f || typeof f !== 'object' || Array.isArray(f)) throw new Error(t('O filtro deve ser um objeto, por exemplo {"status": "pago"}'))
     return f
   }
 
-  async page({ table, schema, limit, offset, orderBy, dir, where }) {
-    const coll = this.client.db(schema ?? this.dbName).collection(table)
+  async page({ table, schema, limit, offset, orderBy, dir, where }: PageOptions): Promise<Grid & { total: number }> {
+    const coll = this.client!.db(schema ?? this.dbName).collection(table)
     const filter = this.filterOf(where)
-    const sort = orderBy ? { [orderBy]: dir === 'desc' ? -1 : 1 } : undefined
+    const sort: Sort | undefined = orderBy ? { [orderBy]: dir === 'desc' ? -1 : 1 } : undefined
     const docs = await coll.find(filter, { sort, skip: offset, limit }).toArray()
     const total = where ? await coll.countDocuments(filter) : await coll.estimatedDocumentCount()
     // The page's documents, so edits keep each field's BSON type and _id.
@@ -233,13 +273,13 @@ class MongoDriver {
   // Grid edits: $set / deleteOne by _id, in a transaction where the server
   // supports one (replica sets, Atlas); otherwise in order, stopping at the
   // first failure and saying how many went in.
-  async applyChanges(changes) {
+  async applyChanges(changes: GridChange[]): Promise<number> {
     const { table, schema } = changes[0]
-    const db = this.client.db(schema ?? this.dbName)
+    const db = this.client!.db(schema ?? this.dbName)
     const coll = db.collection(table)
     const docs = this.shown?.key === `${db.databaseName}.${table}` ? this.shown.docs : new Map()
     let done = 0
-    const run = async (session) => {
+    const run = async (session: ClientSession | undefined) => {
       done = 0
       for (const ch of changes) {
         const doc = docs.get(String(ch.pk._id))
@@ -256,7 +296,7 @@ class MongoDriver {
       }
       return done
     }
-    const session = this.client.startSession()
+    const session = this.client!.startSession()
     try {
       return await session.withTransaction(() => run(session))
     } catch (e) {
@@ -275,15 +315,15 @@ class MongoDriver {
   }
 
   // Exports: the columns are every field found in the matching documents.
-  async *streamTable(table, schema, where) {
-    const coll = this.client.db(schema ?? this.dbName).collection(table)
+  async *streamTable(table: string, schema?: string | null, where?: string): AsyncGenerator<RowsResult> {
+    const coll = this.client!.db(schema ?? this.dbName).collection(table)
     const filter = this.filterOf(where)
     const keys = (await coll.aggregate([{ $match: filter }, ...KEYS]).toArray())[0]?.keys || []
     yield* this.cursorBatches(coll.find(filter), 1000, keyOrder(keys))
   }
 
-  async *cursorBatches(cursor, batch, fields = null) {
-    let docs = []
+  async *cursorBatches(cursor: AsyncIterable<Document>, batch: number, fields: string[] | null = null): AsyncGenerator<Grid> {
+    let docs: Document[] = []
     let first = true
     for await (const d of cursor) {
       docs.push(d)
@@ -297,9 +337,10 @@ class MongoDriver {
   }
 
   // Field list of a find / aggregate command, for exports of a query.
-  async fieldsOf(cmd) {
-    const coll = this.db.collection(cmd.collection)
-    let pipeline = cmd.method === 'aggregate' ? [...(cmd.args[0] || [])] : [{ $match: cmd.args[0] || {} }]
+  async fieldsOf(cmd: CollCommand): Promise<string[]> {
+    const coll = this.db.collection(cmd.collection!)
+    // Shell arguments as parsed: the server checks their shape.
+    let pipeline: Document[] = cmd.method === 'aggregate' ? [...((cmd.args[0] as Document[] | undefined) || [])] : [{ $match: cmd.args[0] || {} }]
     const projection = cmd.method === 'find' ? cmd.args[1] || cmd.chain.find((c) => c.method === 'project' || c.method === 'projection')?.args[0] : null
     if (projection) pipeline.push({ $project: projection })
     pipeline = pipeline.filter((st) => !('$out' in st) && !('$merge' in st))
@@ -307,22 +348,23 @@ class MongoDriver {
     return keyOrder(keys)
   }
 
-  cursorOf(cmd) {
-    const coll = this.db.collection(cmd.collection)
+  cursorOf(cmd: CollCommand): FindCursor<Document> | AggregationCursor<Document> | null {
+    const coll = this.db.collection(cmd.collection!)
     if (cmd.method !== 'find' && cmd.method !== 'aggregate') return null
-    let cursor = cmd.method === 'find' ? coll.find(cmd.args[0] || {}, cmd.args[1] ? { projection: cmd.args[1] } : {}) : coll.aggregate(cmd.args[0] || [], cmd.args[1] || {})
+    // Shell arguments as parsed: the server checks their shape.
+    let cursor: FindCursor<Document> | AggregationCursor<Document> = cmd.method === 'find' ? coll.find(cmd.args[0] || {}, cmd.args[1] ? { projection: cmd.args[1] as Document } : {}) : coll.aggregate((cmd.args[0] as Document[] | undefined) || [], (cmd.args[1] as AggregateOptions | undefined) || {})
     for (const c of cmd.chain) {
       const a = c.args[0]
-      if (c.method === 'sort') cursor = cursor.sort(a)
-      else if (c.method === 'limit') cursor = cursor.limit(a)
-      else if (c.method === 'skip') cursor = cursor.skip(a)
-      else if (c.method === 'project' || c.method === 'projection') cursor = cursor.project(a)
+      if (c.method === 'sort') cursor = cursor.sort(a as Sort)
+      else if (c.method === 'limit') cursor = cursor.limit(a as number)
+      else if (c.method === 'skip') cursor = cursor.skip(a as number)
+      else if (c.method === 'project' || c.method === 'projection') cursor = cursor.project(a as Document)
       else if (!['toArray', 'pretty', 'batchSize'].includes(c.method)) throw new Error(t('Método não suportado: {name}', { name: c.method }))
     }
     return cursor
   }
 
-  async execute(text) {
+  async execute(text: string): Promise<ExecResult> {
     const cmd = parseCommand(text)
     if (cmd.kind === 'show') {
       if (cmd.what === 'dbs' || cmd.what === 'databases') return toGrid((await this.listSchemas()).map((d) => ({ name: d.name })))
@@ -330,7 +372,8 @@ class MongoDriver {
       throw new Error(t('Comando show não suportado: {name}', { name: cmd.what }))
     }
     if (cmd.kind === 'db') {
-      const [a, b] = cmd.args
+      // Shell arguments as parsed: the server checks their shape.
+      const [a, b] = cmd.args as any[]
       switch (cmd.method) {
         case 'runCommand':
         case 'adminCommand':
@@ -348,12 +391,13 @@ class MongoDriver {
       }
       throw new Error(t('Método não suportado: {name}', { name: `db.${cmd.method}` }))
     }
-    const coll = this.db.collection(cmd.collection)
-    const [a, b, c] = cmd.args
+    const coll = this.db.collection(cmd.collection!)
+    // Shell arguments as parsed: the server checks their shape.
+    const [a, b, c] = cmd.args as any[]
     const cursor = this.cursorOf(cmd)
     if (cursor) return toGrid(await cursor.toArray())
     switch (cmd.method) {
-      case 'findOne': return toGrid([await coll.findOne(a || {}, b ? { projection: b } : {})].filter(Boolean))
+      case 'findOne': return toGrid([await coll.findOne(a || {}, b ? { projection: b } : {})].filter(Boolean) as Document[])
       case 'countDocuments': return one('count', await coll.countDocuments(a || {}))
       case 'count': return one('count', await coll.countDocuments(a || {}))
       case 'estimatedDocumentCount': return one('count', await coll.estimatedDocumentCount())
@@ -374,28 +418,31 @@ class MongoDriver {
     throw new Error(t('Método não suportado: {name}', { name: cmd.method }))
   }
 
-  async *stream(text, { batch = 1000 } = {}) {
+  async *stream(text: string, { batch = 1000 }: StreamOptions = {}): AsyncGenerator<RowsResult> {
     const cmd = parseCommand(text)
     const cursor = cmd.kind === 'coll' ? this.cursorOf(cmd) : null
-    if (cursor) yield* this.cursorBatches(cursor, batch, await this.fieldsOf(cmd))
-    else yield await this.execute(text)
+    // A cursor means a find / aggregate command.
+    if (cursor) yield* this.cursorBatches(cursor, batch, await this.fieldsOf(cmd as CollCommand))
+    // A write yields { affected } (Driver.stream's type only covers rows).
+    else yield (await this.execute(text)) as RowsResult
   }
 
-  async firstRows(text, limit) {
+  async firstRows(text: string, limit: number): Promise<ExecResult> {
     const cmd = parseCommand(text)
     if (cmd.kind === 'coll' && cmd.method === 'find') cmd.chain.push({ method: 'limit', args: [limit + 1] })
-    if (cmd.kind === 'coll' && cmd.method === 'aggregate') cmd.args[0] = [...(cmd.args[0] || []), { $limit: limit + 1 }]
+    if (cmd.kind === 'coll' && cmd.method === 'aggregate') cmd.args[0] = [...((cmd.args[0] as Document[] | undefined) || []), { $limit: limit + 1 }]
     const cursor = cmd.kind === 'coll' ? this.cursorOf(cmd) : null
     return cursor ? toGrid(await cursor.toArray()) : this.execute(text)
   }
 
-  async transaction(fn) {
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
     return fn()
   }
 
-  async readOnly(fn) {
+  async readOnly<T>(fn: () => Promise<T>): Promise<T> {
     return fn()
   }
 }
 
 module.exports = MongoDriver
+export type { MongoDriver }

@@ -2,15 +2,19 @@
 // credentials in credentials-config.json next to it (AES-128-CBC under a key
 // published in DBeaver's source; the first 16 bytes are the IV). SQL scripts
 // in <project>/Scripts become saved queries.
-const path = require("node:path");
-const fs = require("node:fs/promises");
-const crypto = require("node:crypto");
-const { fileURLToPath } = require("node:url");
-const { HOME, APPDATA, XDG_DATA, exists, isDir, subdirs, readJson, makeConn, fromUrl, str, t } = require("./common.cjs");
+import path from "node:path";
+import fs from "node:fs/promises";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { HOME, APPDATA, XDG_DATA, exists, isDir, subdirs, readJson, makeConn, fromUrl, str, t } from "./common.cts";
+import type { ImportedConnection, ImportedQuery, ImportResult, Importer, SshAuth, SshFields } from "./common.cts";
+
+// DBeaver's JSON files, read loosely.
+type Json = Record<string, any>;
 
 const KEY = Buffer.from("babb4a9f774ab853c96c2d653dfe544a", "hex");
 
-function decryptCredentials(buf) {
+function decryptCredentials(buf: Buffer): Json {
   try {
     const d = crypto.createDecipheriv("aes-128-cbc", KEY, buf.subarray(0, 16));
     const text = Buffer.concat([d.update(buf.subarray(16)), d.final()]).toString("utf8");
@@ -21,7 +25,7 @@ function decryptCredentials(buf) {
 }
 
 // provider / driver id → Graphite engine
-const RULES = [
+const RULES: [RegExp, string | null][] = [
   [/sybase/, null],
   [/redshift/, "redshift"], [/cockroach/, "cockroachdb"], [/greenplum|greengage/, "greengage"], [/postgre|pgsql|timescale|supabase|neon|yugabyte|edb/, "postgres"],
   [/maria/, "mariadb"], [/tidb/, "tidb"], [/starrocks/, "starrocks"], [/mysql/, "mysql"],
@@ -30,7 +34,7 @@ const RULES = [
   [/clickhouse/, "clickhouse"], [/trino|presto/, "trino"], [/scylla/, "scylladb"], [/cassandra/, "cassandra"],
   [/snowflake/, "snowflake"], [/bigquery/, "bigquery"], [/mongo/, "mongodb"], [/redis|valkey/, "redis"], [/surreal/, "surrealdb"], [/dynamo/, "dynamodb"],
 ];
-const typeOf = (...ids) => {
+const typeOf = (...ids: unknown[]) => {
   const s = ids.filter(Boolean).join(" ").toLowerCase();
   return RULES.find(([re]) => re.test(s))?.[1] || null;
 };
@@ -44,7 +48,7 @@ async function workspaces() {
     path.join(HOME(), "snap", "dbeaver-ce", "current", ".local", "share", "DBeaverData", "workspace6"),
     path.join(HOME(), ".dbeaver4"), // very old installs
   ];
-  const out = [];
+  const out: string[] = [];
   for (const r of roots) if (await isDir(r)) out.push(r);
   return out;
 }
@@ -54,7 +58,7 @@ async function workspaces() {
 // Eclipse records that place in .metadata/.plugins/org.eclipse.core.resources/
 // .projects/<name>/.location, a binary file whose location is a Java UTF
 // string (2-byte length, then "URI//file:/…").
-async function projects(ws) {
+async function projects(ws: string): Promise<string[]> {
   const out = (await subdirs(ws)).filter((d) => path.basename(d) !== ".metadata");
   const meta = path.join(ws, ".metadata", ".plugins", "org.eclipse.core.resources", ".projects");
   for (const p of await subdirs(meta)) {
@@ -64,8 +68,8 @@ async function projects(ws) {
   return out;
 }
 
-async function linkedLocation(file) {
-  let buf;
+async function linkedLocation(file: string): Promise<string | null> {
+  let buf: Buffer;
   try {
     buf = await fs.readFile(file);
   } catch {
@@ -83,9 +87,9 @@ async function linkedLocation(file) {
 
 // The project's main data-sources file: data-sources.json, or else the first
 // data-sources-*.json (DBeaver splits a project's connections across them).
-async function sourcesFile(project) {
+async function sourcesFile(project: string): Promise<string | null> {
   const dir = path.join(project, ".dbeaver");
-  let names = [];
+  let names: string[] = [];
   try {
     names = (await fs.readdir(dir)).filter((f) => /^data-sources.*\.json$/.test(f)).sort();
   } catch {
@@ -96,9 +100,9 @@ async function sourcesFile(project) {
 }
 
 // Scripts → saved queries (bounded: a few hundred small files).
-async function scripts(projectDir) {
-  const out = [];
-  async function walk(dir, rel) {
+async function scripts(projectDir: string): Promise<ImportedQuery[]> {
+  const out: ImportedQuery[] = [];
+  async function walk(dir: string, rel: string): Promise<void> {
     let entries = [];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -121,7 +125,7 @@ async function scripts(projectDir) {
   return out;
 }
 
-function sslOf(handlers = {}) {
+function sslOf(handlers: Json = {}): { ssl?: boolean; sslMode?: string; sslCa?: string; sslCert?: string; sslKey?: string } {
   for (const [id, h] of Object.entries(handlers)) {
     if (!/ssl/i.test(id) || !h?.enabled) continue;
     const p = h.properties || {};
@@ -143,7 +147,7 @@ function sslOf(handlers = {}) {
 // `file` is data-sources.json, normally in <project>/.dbeaver (then every
 // data-sources*.json there, the credentials and the project's scripts count);
 // a lone copied file works too.
-async function readSources(file) {
+async function readSources(file: string): Promise<ImportResult> {
   const meta = path.dirname(file);
   const inProject = path.basename(meta) === ".dbeaver";
   let files = [path.basename(file)];
@@ -153,11 +157,11 @@ async function readSources(file) {
     } catch {}
   }
   // data-sources<suffix>.json pairs with credentials-config<suffix>.json
-  const credsFor = async (f) => {
+  const credsFor = async (f: string) => {
     const credFile = path.join(meta, f.replace(/^data-sources/, "credentials-config"));
     return (await exists(credFile)) ? decryptCredentials(await fs.readFile(credFile)) : null;
   };
-  const connections = [];
+  const connections: ImportedConnection[] = [];
   let recognized = false;
   let anyCreds = false;
   for (const f of files) {
@@ -171,7 +175,7 @@ async function readSources(file) {
     }
     if (!doc || typeof doc.connections !== "object") continue;
     recognized = true;
-    for (const [id, c] of Object.entries(doc.connections)) {
+    for (const [id, c] of Object.entries(doc.connections as Record<string, Json>)) {
       const cfg = c.configuration || {};
       const cred = creds?.[id]?.["#connection"] || {};
       const user = str(cred.user ?? cfg.user);
@@ -181,13 +185,13 @@ async function readSources(file) {
       const tun = handlers.ssh_tunnel?.enabled ? handlers.ssh_tunnel : null;
       const tunCred = creds?.[id]?.["network/ssh_tunnel"] || {};
       const tp = tun?.properties || {};
-      const ssh = tun
+      const ssh: SshFields | boolean = tun
         ? {
             host: tp.host, port: tp.port, user: tunCred.user ?? tun.user,
-            auth: { PASSWORD: "password", PUBLIC_KEY: "key", AGENT: "agent" }[tp.authType] || undefined,
+            auth: ({ PASSWORD: "password", PUBLIC_KEY: "key", AGENT: "agent" } as Record<string, SshAuth>)[tp.authType] || undefined,
             keyFile: tp.keyPath, secret: tunCred.password ?? tun.password ?? "",
           }
-        : Object.entries(handlers).some(([k, h]) => /ssh|proxy/i.test(k) && h?.enabled);
+        : Object.entries(handlers as Json).some(([k, h]) => /ssh|proxy/i.test(k) && h?.enabled);
       const folder = c.folder || "";
       const type = typeOf(c.provider, c.driver);
       if ((cfg.configurationType === "URL" || !(cfg.host || cfg.database)) && cfg.url) {
@@ -216,12 +220,12 @@ async function readSources(file) {
   return { label, connections, queries: inProject ? await scripts(path.dirname(meta)) : [], warnings };
 }
 
-module.exports = {
+export default {
   id: "dbeaver",
   label: "DBeaver",
   formats: ["DBeaver (data-sources.json)"],
   async candidates() {
-    const out = [];
+    const out: string[] = [];
     for (const ws of await workspaces()) {
       for (const proj of await projects(ws)) {
         const f = await sourcesFile(proj);
@@ -232,6 +236,5 @@ module.exports = {
   },
   match: (file, head, text) => /data-sources.*\.json$/i.test(path.basename(file)) || (/"connections"\s*:/.test(text) && /"provider"\s*:/.test(text) && /"configuration"\s*:/.test(text)),
   read: readSources,
-};
-module.exports.decryptCredentials = decryptCredentials;
-module.exports.linkedLocation = linkedLocation;
+} satisfies Importer;
+export { decryptCredentials, linkedLocation };

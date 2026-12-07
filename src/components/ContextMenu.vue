@@ -1,20 +1,43 @@
-<script setup>
+<script setup lang="ts">
 // Right-click menu. `menu` is { x, y, items } where each item is
 // { label, icon?, hint?, disabled?, danger?, run } or { sep: true }.
 // Closes on outside click, Escape, scroll, resize or window blur.
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import type { PropType } from 'vue'
 import Icon from './Icon.vue'
 
-const props = defineProps({ menu: Object })
-const emit = defineEmits(['close'])
+export interface MenuAction {
+  label: string
+  icon?: string
+  hint?: string
+  disabled?: boolean
+  danger?: boolean
+  sep?: false
+  run: () => unknown
+}
+export interface MenuSep {
+  sep: true
+  disabled?: undefined
+}
+export type MenuItem = MenuAction | MenuSep
+/** Falsy entries are items hidden by a condition (`cond && { … }`). */
+export type MenuEntry = MenuItem | false | null | undefined | 0 | ''
+export interface Menu {
+  x: number
+  y: number
+  items: MenuEntry[]
+}
 
-const el = ref(null)
+const props = defineProps({ menu: Object as PropType<Menu | null> })
+const emit = defineEmits<{ close: [] }>()
+
+const el = ref<HTMLDivElement | null>(null)
 const pos = ref({ left: 0, top: 0 })
 const active = ref(-1)
 
 // Drop separators at the edges and doubled ones left over by hidden items.
 const items = computed(() => {
-  const out = []
+  const out: MenuItem[] = []
   for (const it of props.menu?.items || []) {
     if (!it) continue
     if (it.sep && (!out.length || out[out.length - 1].sep)) continue
@@ -35,16 +58,16 @@ watch(() => props.menu, async (m) => {
   const left = m.x + r.width > window.innerWidth - 6 ? Math.max(6, m.x - r.width) : m.x
   const top = m.y + r.height > window.innerHeight - 6 ? Math.max(6, m.y - r.height) : m.y
   pos.value = { left, top }
-  el.value.focus({ preventScroll: true })
+  el.value!.focus({ preventScroll: true })
 }, { immediate: true })
 
-function run(it) {
+function run(it: MenuItem) {
   if (it.disabled || it.sep) return
   emit('close')
   it.run()
 }
 
-function step(dir) {
+function step(dir: number) {
   const list = items.value
   if (!list.some((it) => !it.sep && !it.disabled)) return
   let i = active.value
@@ -53,15 +76,15 @@ function step(dir) {
   active.value = i
 }
 
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') { e.preventDefault(); emit('close') }
   else if (e.key === 'ArrowDown') { e.preventDefault(); step(1) }
   else if (e.key === 'ArrowUp') { e.preventDefault(); step(-1) }
   else if (e.key === 'Enter' && active.value >= 0) { e.preventDefault(); run(items.value[active.value]) }
 }
 
-function onDocDown(e) {
-  if (props.menu && !el.value?.contains(e.target)) emit('close')
+function onDocDown(e: MouseEvent) {
+  if (props.menu && !el.value?.contains(e.target as Node | null)) emit('close')
 }
 const close = () => props.menu && emit('close')
 

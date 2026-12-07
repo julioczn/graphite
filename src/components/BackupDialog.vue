@@ -1,21 +1,25 @@
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { bridge, call } from '../lib/api'
 import { startJob, toast, useSession } from '../lib/store'
+import type { TableInfo } from '../lib/store'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import { t } from '../lib/i18n'
 
+/** A schema as conn/listSchemas lists it. */
+interface SchemaInfo { name: string; system?: boolean }
+
 const sess = useSession()
 
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 const c = sess.connection
 const isPg = c.dialect === 'postgres'
-const scopeName = c.dialect === 'sqlite' ? c.database.replace(/\.\w+$/, '') : c.schema || c.database || t('banco')
+const scopeName = c.dialect === 'sqlite' ? c.database!.replace(/\.\w+$/, '') : c.schema || c.database || t('banco')
 
 const stamp = () => {
   const d = new Date()
-  const p = (n) => String(n).padStart(2, '0')
+  const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`
 }
 
@@ -25,11 +29,11 @@ const form = reactive({
   content: 'all', // all | structure | data
   drop: true,
   allTables: true,
-  tables: [],
+  tables: [] as string[],
   schemas: c.schema ? [c.schema] : [],
 })
-const tables = ref([])
-const schemas = ref([])
+const tables = ref<TableInfo[]>([])
+const schemas = ref<SchemaInfo[]>([])
 const filter = ref('')
 const busy = ref(false)
 
@@ -41,7 +45,7 @@ const canStart = computed(() => form.file && !busy.value && (form.allTables || f
 
 onMounted(async () => {
   tables.value = sess.tables.filter((t) => t.type === 'table')
-  if (isPg) schemas.value = (await call('conn/listSchemas', { sId: c.sId })).filter((s) => !s.system)
+  if (isPg) schemas.value = (await call<SchemaInfo[]>('conn/listSchemas', { sId: c.sId })).filter((s) => !s.system)
 })
 
 // Keep the extension in step with the gzip switch.
@@ -64,13 +68,13 @@ async function chooseFile() {
   form.gzip = /\.gz$/i.test(file)
 }
 
-function toggleSchema(name) {
+function toggleSchema(name: string) {
   const i = form.schemas.indexOf(name)
   if (i >= 0) form.schemas.splice(i, 1)
   else form.schemas.push(name)
 }
 
-function setAllShown(on) {
+function setAllShown(on: boolean) {
   const names = new Set(shown.value.map((t) => t.name))
   form.tables = on ? [...new Set([...form.tables, ...names])] : form.tables.filter((n) => !names.has(n))
 }

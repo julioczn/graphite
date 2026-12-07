@@ -1,19 +1,24 @@
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
 import { call } from '../lib/api'
 import { openTableTab, newQueryTab, refreshEntities, selectSql, tableKey, toast, openErTab, caps, useSession, openObjectSource, openDesignTab, openAdminTab, openCompareTab, store } from '../lib/store'
+import type { DbObject, TableInfo } from '../lib/store'
 import { DDL_DIALECTS } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 import SchemaPicker from './SchemaPicker.vue'
 import ContextMenu from './ContextMenu.vue'
+import type { Menu, MenuAction } from './ContextMenu.vue'
 import { tableSnippets } from '../lib/snippets'
 import { tableName } from '../lib/sqlText'
 import { t } from '../lib/i18n'
 
+/** A column as conn/listColumns lists it (what the tree and the snippets read). */
+interface ColumnInfo { name: string; type: string; nullable?: boolean; primary?: boolean; references?: string | null; [key: string]: any }
+
 const sess = useSession()
 
 const filter = ref('')
-const collapsed = reactive({ table: false, view: false, matview: true, function: true, procedure: true, macro: true, package: true, trigger: true, sequence: true, type: true, event: true })
+const collapsed = reactive<Record<string, boolean>>({ table: false, view: false, matview: true, function: true, procedure: true, macro: true, package: true, trigger: true, sequence: true, type: true, event: true })
 
 // Other objects of the schema, grouped by kind (sess.objects, see store.refreshEntities).
 const OBJECT_GROUPS = computed(() => [
@@ -27,8 +32,8 @@ const OBJECT_GROUPS = computed(() => [
   { type: 'type', label: t('Tipos'), icon: 'type' },
   { type: 'event', label: t('Eventos'), icon: 'calendar' },
 ])
-const objKey = (o) => `${o.kind}:${o.schema ?? ''}.${o.table ?? ''}.${o.name}(${o.args ?? ''})`
-const objLabel = (o) => (o.kind === 'function' || o.kind === 'procedure') && o.args !== undefined && o.args !== null ? `${o.name}(${o.args})` : o.name
+const objKey = (o: DbObject) => `${o.kind}:${o.schema ?? ''}.${o.table ?? ''}.${o.name}(${o.args ?? ''})`
+const objLabel = (o: DbObject) => (o.kind === 'function' || o.kind === 'procedure') && o.args !== undefined && o.args !== null ? `${o.name}(${o.args})` : o.name
 const objectGroups = computed(() => {
   const q = filter.value.trim().toLowerCase()
   return OBJECT_GROUPS.value
@@ -43,13 +48,13 @@ const canAdmin = computed(() => ['postgres', 'mysql', 'mssql', 'oracle', 'clickh
 const canWrite = computed(() => sqlEngine.value && !sess.connection.saved?.config?.readOnly)
 const otherSessions = computed(() => store.sessions.filter((x) => x.key !== sess.key))
 
-function openObject(o) {
+function openObject(o: DbObject) {
   if (o.kind === 'matview') return openTableTab(sess, { name: o.name, schema: o.schema, type: 'view' })
   openObjectSource(sess, o)
 }
 
 // SQL to call / use an object, as a snippet in a new tab.
-function objectSnippet(o) {
+function objectSnippet(o: DbObject) {
   const name = tableName(o.name, o.schema && o.schema !== sess.connection.schema ? o.schema : null)
   const d = sess.connection.dialect
   if (o.kind === 'function') return d === 'mssql' ? `select ${name}(\${1})` : `select ${name}(\${1:${o.args || ''}});`
@@ -59,14 +64,14 @@ function objectSnippet(o) {
   return null
 }
 
-function openObjectMenu(e, o) {
+function openObjectMenu(e: MouseEvent, o: DbObject) {
   e.preventDefault()
   const snip = objectSnippet(o)
-  const dropKind = { matview: 'MATERIALIZED VIEW', function: 'FUNCTION', procedure: 'PROCEDURE', trigger: 'TRIGGER', sequence: 'SEQUENCE', type: 'TYPE', event: 'EVENT', macro: 'MACRO', package: 'PACKAGE' }[o.kind]
+  const dropKind = ({ matview: 'MATERIALIZED VIEW', function: 'FUNCTION', procedure: 'PROCEDURE', trigger: 'TRIGGER', sequence: 'SEQUENCE', type: 'TYPE', event: 'EVENT', macro: 'MACRO', package: 'PACKAGE' } as Record<string, string | undefined>)[o.kind]
   const target = tableName(o.name, o.schema && o.schema !== sess.connection.schema ? o.schema : null)
   const dropSql = o.kind === 'trigger' && ['postgres'].includes(sess.connection.dialect)
     ? `drop trigger ${tableName(o.name)} on ${tableName(o.table, o.schema && o.schema !== sess.connection.schema ? o.schema : null)};`
-    : `drop ${dropKind.toLowerCase()} ${target}${(o.kind === 'function' || o.kind === 'procedure') && sess.connection.dialect === 'postgres' ? `(${o.args || ''})` : ''};`
+    : `drop ${dropKind!.toLowerCase()} ${target}${(o.kind === 'function' || o.kind === 'procedure') && sess.connection.dialect === 'postgres' ? `(${o.args || ''})` : ''};`
   menu.value = {
     x: e.clientX, y: e.clientY,
     items: [
@@ -82,8 +87,8 @@ function openObjectMenu(e, o) {
 }
 
 // "More tools" menu in the header.
-function openTools(e) {
-  const r = e.currentTarget.getBoundingClientRect()
+function openTools(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
   menu.value = {
     x: r.left, y: r.bottom + 4,
     items: [
@@ -100,12 +105,12 @@ function openTools(e) {
     ],
   }
 }
-const expanded = reactive({}) // key -> columns | 'loading'
+const expanded = reactive<Record<string, ColumnInfo[] | 'loading'>>({}) // key -> columns | 'loading'
 const refreshing = ref(false)
 
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  const match = (t) => !q || tableKey(t, sess).toLowerCase().includes(q)
+  const match = (t: TableInfo) => !q || tableKey(t, sess).toLowerCase().includes(q)
   return [
     { type: 'table', label: t('Tabelas'), items: sess.tables.filter((t) => t.type === 'table' && match(t)) },
     { type: 'view', label: t('Views'), items: sess.tables.filter((t) => t.type === 'view' && match(t)) },
@@ -121,7 +126,7 @@ watch(() => sess.connection.schema, () => {
   filter.value = ''
 })
 
-async function toggle(t) {
+async function toggle(t: TableInfo) {
   const k = tableKey(t, sess)
   if (expanded[k]) return delete expanded[k]
   expanded[k] = 'loading'
@@ -134,21 +139,21 @@ async function toggle(t) {
 }
 
 // --- right-click: open, generate SQL from the real columns, copy, export ----
-const menu = ref(null)
+const menu = ref<Menu | null>(null)
 
-async function columnsOf(t) {
+async function columnsOf(t: TableInfo): Promise<ColumnInfo[]> {
   const cached = expanded[tableKey(t, sess)]
   if (Array.isArray(cached)) return cached
   return call('conn/listColumns', { sId: sess.connection.sId, table: t.name, schema: t.schema })
 }
 
 // New query tab whose SQL expands as a snippet (Tab walks the value fields).
-function openGenerated(t, kind, body) {
+function openGenerated(t: { name: string }, kind: string, body: string) {
   const tab = newQueryTab(sess, '', `${kind} ${t.name}`)
   tab.snippet = body
 }
 
-async function openMenu(e, tbl) {
+async function openMenu(e: MouseEvent, tbl: TableInfo) {
   e.preventDefault()
   const { clientX: x, clientY: y } = e
   let gen = null
@@ -161,7 +166,7 @@ async function openMenu(e, tbl) {
     }
   }
   const isTable = tbl.type !== 'view'
-  const g = (kind, label, body, extra = {}) => body && { label, icon: 'code', run: () => openGenerated(tbl, kind, body), ...extra }
+  const g = (kind: string, label: string, body: string | null | undefined, extra: { danger?: boolean } = {}): MenuAction | '' | null | undefined => body && { label, icon: 'code', run: () => openGenerated(tbl, kind, body), ...extra }
   menu.value = {
     x, y,
     items: [
@@ -253,7 +258,7 @@ async function refresh() {
               </span>
             </div>
             <div v-if="expanded[tableKey(tbl, sess)] === 'loading'" class="col muted">{{ t('carregando…') }}</div>
-            <div v-for="c in (Array.isArray(expanded[tableKey(tbl, sess)]) ? expanded[tableKey(tbl, sess)] : [])" :key="c.name" class="col"
+            <div v-for="c in (Array.isArray(expanded[tableKey(tbl, sess)]) ? expanded[tableKey(tbl, sess)] as ColumnInfo[] : [])" :key="c.name" class="col"
                  :title="`${c.name} ${c.type}${c.nullable ? '' : ' NOT NULL'}${c.references ? ' → ' + c.references : ''}`">
               <Icon :name="c.primary ? 'key' : c.references ? 'link' : 'column'" :size="12" class="col-ico" :class="{ pk: c.primary }" />
               <span class="col-name">{{ c.name }}</span>

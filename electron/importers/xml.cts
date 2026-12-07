@@ -3,9 +3,16 @@
 // { name, attrs, children, text }; comments, processing instructions, the
 // DOCTYPE and namespaces prefixes on names are kept as-is or skipped.
 
-const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const unescape = (s) =>
-  s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => {
+export interface XmlElement {
+  name: string;
+  attrs: Record<string, string>;
+  children: XmlElement[];
+  text: string;
+}
+
+const ENT: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const unescape = (s: string) =>
+  s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e: string) => {
     if (e[0] === "#") {
       const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
       return Number.isFinite(n) ? String.fromCodePoint(n) : m;
@@ -13,9 +20,9 @@ const unescape = (s) =>
     return ENT[e] ?? m;
   });
 
-function parseXml(src) {
+function parseXml(src: unknown): XmlElement {
   const text = String(src).replace(/^﻿/, "");
-  const root = { name: "#root", attrs: {}, children: [], text: "" };
+  const root: XmlElement = { name: "#root", attrs: {}, children: [], text: "" };
   const stack = [root];
   let i = 0;
   const top = () => stack[stack.length - 1];
@@ -62,7 +69,7 @@ function parseXml(src) {
     } else {
       // start tag: scan to '>' outside quotes
       let j = lt + 1;
-      let q = null;
+      let q: string | null = null;
       while (j < text.length) {
         const c = text[j];
         if (q) {
@@ -75,9 +82,9 @@ function parseXml(src) {
       const selfClose = raw.endsWith("/");
       const body = selfClose ? raw.slice(0, -1) : raw;
       const m = /^\s*([^\s/>]+)/.exec(body);
-      const el = { name: m ? m[1] : "", attrs: {}, children: [], text: "" };
+      const el: XmlElement = { name: m ? m[1] : "", attrs: {}, children: [], text: "" };
       const re = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
-      let a;
+      let a: RegExpExecArray | null;
       while ((a = re.exec(body.slice(m ? m[0].length : 0)))) el.attrs[a[1]] = unescape(a[3] ?? a[4] ?? "");
       top().children.push(el);
       if (!selfClose) stack.push(el);
@@ -88,15 +95,15 @@ function parseXml(src) {
 }
 
 // Helpers over the element tree.
-const kids = (el, name) => (el?.children || []).filter((c) => !name || c.name === name);
-const kid = (el, name) => (el?.children || []).find((c) => c.name === name) || null;
-function* walk(el) {
+const kids = (el: XmlElement | null | undefined, name?: string): XmlElement[] => (el?.children || []).filter((c) => !name || c.name === name);
+const kid = (el: XmlElement | null | undefined, name: string): XmlElement | null => (el?.children || []).find((c) => c.name === name) || null;
+function* walk(el: XmlElement | null | undefined): Generator<XmlElement> {
   for (const c of el?.children || []) {
     yield c;
     yield* walk(c);
   }
 }
-const findAll = (el, name) => [...walk(el)].filter((c) => c.name === name);
-const textOf = (el) => (el ? el.text.trim() : "");
+const findAll = (el: XmlElement | null | undefined, name: string): XmlElement[] => [...walk(el)].filter((c) => c.name === name);
+const textOf = (el: XmlElement | null | undefined): string => (el ? el.text.trim() : "");
 
-module.exports = { parseXml, kids, kid, findAll, walk, textOf };
+export { parseXml, kids, kid, findAll, walk, textOf };

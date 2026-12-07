@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import type { PropType } from 'vue'
 import { store, closeConnection, closeTab, newQueryTab, provideSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
+import type { Session, Tab } from '../lib/store'
 import { t, i18n } from '../lib/i18n'
 import Icon from './Icon.vue'
 import SyncStatus from './SyncStatus.vue'
@@ -30,8 +32,10 @@ import { engineOf } from '../../shared/engines.mts'
 import { ai } from '../lib/ai'
 
 // One open connection (session). Side by side, two of these share the window.
-const props = defineProps({ session: Object })
-const sess = props.session
+const props = defineProps({ session: Object as PropType<Session> })
+const sess = props.session!
+// A dialog's props, as whoever opened it put them in sess.dialog.props.
+type PropsOf<C extends abstract new (...args: any) => { $props: object }> = InstanceType<C>['$props']
 provideSession(sess)
 const focused = computed(() => isFocused(sess))
 
@@ -39,7 +43,7 @@ const sidebarWidth = ref(280)
 const activeTab = computed(() => sess.tabs.find((t) => t.id === sess.activeTabId))
 const conn = computed(() => sess.connection)
 
-const TAB_ICON = { query: 'code', er: 'diagram', design: 'edit', admin: 'activity', compare: 'compare' }
+const TAB_ICON: Record<string, string> = { query: 'code', er: 'diagram', design: 'edit', admin: 'activity', compare: 'compare' }
 
 const panels = computed(() => [
   { id: 'entities', icon: 'database', label: t('Entidades') },
@@ -47,14 +51,14 @@ const panels = computed(() => [
   { id: 'saved', icon: 'bookmark', label: t('Consultas salvas') },
 ])
 
-function togglePanel(id) {
+function togglePanel(id: string) {
   sess.sidebarPanel = sess.sidebarPanel === id ? null : id
 }
 
-function startResize(e) {
+function startResize(e: MouseEvent) {
   const x0 = e.clientX
   const w0 = sidebarWidth.value
-  const move = (ev) => (sidebarWidth.value = Math.min(560, Math.max(180, w0 + ev.clientX - x0)))
+  const move = (ev: MouseEvent) => (sidebarWidth.value = Math.min(560, Math.max(180, w0 + ev.clientX - x0)))
   const up = () => {
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', up)
@@ -66,7 +70,7 @@ function startResize(e) {
 }
 
 // Shortcuts act on the focused pane only, and not under the connection screen.
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   const mod = e.ctrlKey || e.metaKey
   if (!mod || !focused.value || store.picker) return
   const k = e.key.toLowerCase()
@@ -82,7 +86,7 @@ function onKey(e) {
   }
 }
 
-function onTabMouse(e, tab) {
+function onTabMouse(e: MouseEvent, tab: Tab) {
   if (e.button === 1) { e.preventDefault(); closeTab(sess, tab.id) }
 }
 
@@ -121,9 +125,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div class="tabs" @dblclick.self="newQueryTab(sess)">
           <div v-for="tab in sess.tabs" :key="tab.id" class="tab" :class="{ on: tab.id === sess.activeTabId }"
                :title="tab.title" @mousedown="onTabMouse($event, tab)" @click="sess.activeTabId = tab.id">
-            <Icon :name="TAB_ICON[tab.type] || (tab.kind === 'view' ? 'view' : 'table')" :size="14" />
+            <Icon :name="TAB_ICON[tab.type] || ('kind' in tab && tab.kind === 'view' ? 'view' : 'table')" :size="14" />
             <span class="tab-title">{{ tab.title }}</span>
-            <span v-if="tab.dirty" class="dot" />
+            <span v-if="'dirty' in tab && tab.dirty" class="dot" />
             <button class="tab-x" :title="t('Fechar ({key})', { key: shortcut('mod', 'w') })" @click.stop="closeTab(sess, tab.id)"><Icon name="close" :size="12" /></button>
           </div>
           <button class="tab-new" :title="t('Nova consulta ({key})', { key: shortcut('mod', 't') })" @click="newQueryTab(sess)"><Icon name="plus" :size="15" /></button>
@@ -169,7 +173,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </template>
       <label v-if="activeTab?.type === 'query'" class="sb-item sb-limit" :title="t('Máximo de linhas que uma consulta mostra (as demais só são contadas)')">
         {{ t('Limite') }}
-        <select :value="store.rowLimit" @change="setRowLimit(Number($event.target.value))">
+        <select :value="store.rowLimit" @change="setRowLimit(Number(($event.target as HTMLSelectElement).value))">
           <option v-for="n in ROW_LIMITS" :key="n" :value="n">{{ n.toLocaleString(i18n.locale) }}</option>
         </select>
       </label>
@@ -180,12 +184,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <TxDialog v-if="sess.txPrompt" />
     <BackupDialog v-if="sess.dialog?.type === 'backup'" @close="sess.dialog = null" />
     <RestoreDialog v-if="sess.dialog?.type === 'restore'" @close="sess.dialog = null" />
-    <ExportDialog v-if="sess.dialog?.type === 'export'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
-    <ImportDialog v-if="sess.dialog?.type === 'import'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
-    <TransferDialog v-if="sess.dialog?.type === 'transfer'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
-    <MockDialog v-if="sess.dialog?.type === 'mock'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
-    <DataCompareDialog v-if="sess.dialog?.type === 'dataCompare'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
-    <UsagesDialog v-if="sess.dialog?.type === 'usages'" v-bind="sess.dialog.props" @close="sess.dialog = null" />
+    <ExportDialog v-if="sess.dialog?.type === 'export'" v-bind="sess.dialog.props as PropsOf<typeof ExportDialog>" @close="sess.dialog = null" />
+    <ImportDialog v-if="sess.dialog?.type === 'import'" v-bind="sess.dialog.props as PropsOf<typeof ImportDialog>" @close="sess.dialog = null" />
+    <TransferDialog v-if="sess.dialog?.type === 'transfer'" v-bind="sess.dialog.props as PropsOf<typeof TransferDialog>" @close="sess.dialog = null" />
+    <MockDialog v-if="sess.dialog?.type === 'mock'" v-bind="sess.dialog.props as PropsOf<typeof MockDialog>" @close="sess.dialog = null" />
+    <DataCompareDialog v-if="sess.dialog?.type === 'dataCompare'" v-bind="sess.dialog.props as PropsOf<typeof DataCompareDialog>" @close="sess.dialog = null" />
+    <UsagesDialog v-if="sess.dialog?.type === 'usages'" v-bind="sess.dialog.props as PropsOf<typeof UsagesDialog>" @close="sess.dialog = null" />
   </div>
 </template>
 

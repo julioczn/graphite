@@ -2,14 +2,15 @@
 // encrypted with the fixed AES-128-CBC key and IV of Navicat 12 and later
 // (documented by the open-source decryptors); files from older versions use
 // Blowfish and their passwords are left behind.
-const crypto = require("node:crypto");
-const { readText, makeConn, t } = require("./common.cjs");
-const { parseXml, findAll } = require("./xml.cjs");
+import crypto from "node:crypto";
+import { readText, makeConn, t } from "./common.cts";
+import { parseXml, findAll } from "./xml.cts";
+import type { Importer } from "./common.cts";
 
 const KEY = Buffer.from("libcckeylibcckey");
 const IV = Buffer.from("libcciv libcciv ");
 
-function decrypt(hex) {
+function decrypt(hex: string | undefined): string {
   if (!hex || !/^[0-9a-f]+$/i.test(hex) || hex.length % 32) return "";
   try {
     const d = crypto.createDecipheriv("aes-128-cbc", KEY, IV);
@@ -19,14 +20,14 @@ function decrypt(hex) {
   }
 }
 
-const TYPES = {
+const TYPES: Record<string, string | null> = {
   MYSQL: "mysql", MARIADB: "mariadb", PGSQL: "postgres", POSTGRESQL: "postgres", ORACLE: "oracle", SQLITE: "sqlite",
   MSSQL: "sqlserver", SQLSERVER: "sqlserver", MONGODB: "mongodb", REDIS: "redis", REDSHIFT: "redshift", SNOWFLAKE: "snowflake",
   OCEANBASE: null,
 };
-const yes = (v) => /^(true|1|yes)$/i.test(String(v || ""));
+const yes = (v: unknown) => /^(true|1|yes)$/i.test(String(v || ""));
 
-module.exports = {
+export default {
   id: "navicat",
   label: "Navicat",
   formats: ["Navicat (.ncx)"],
@@ -56,5 +57,5 @@ module.exports = {
     const warnings = lost ? [t("{n} senha não pôde ser lida (exportação de uma versão antiga do Navicat).|{n} senhas não puderam ser lidas (exportação de uma versão antiga do Navicat).", { n: lost })] : [];
     return { connections, queries: [], warnings };
   },
-};
-module.exports.decrypt = decrypt;
+} satisfies Importer;
+export { decrypt };

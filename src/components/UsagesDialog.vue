@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Where a table, view or function is used: views, functions, procedures and
 // triggers of the database whose code mentions it, plus saved queries.
 import { ref, onMounted } from 'vue'
@@ -10,13 +10,28 @@ import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
 const props = defineProps({ name: { type: String, required: true }, schema: { type: String, default: null } })
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 const sess = useSession()
 
 const loading = ref(true)
-const result = ref(null)
-const KIND = { view: t('view'), matview: t('view materializada'), function: t('função'), procedure: t('procedure'), trigger: t('trigger'), event: t('evento'), package: t('pacote'), macro: t('macro'), saved: t('consulta salva') }
-const ICON = { view: 'view', matview: 'matview', function: 'fn', procedure: 'fn', trigger: 'trigger', event: 'calendar', package: 'package', macro: 'fn', saved: 'bookmark' }
+interface Usage {
+  kind: string
+  name: string
+  schema?: string | null
+  id?: number
+  args?: string | null
+  table?: string | null
+  line?: string
+}
+interface UsagesResult {
+  objects: Usage[]
+  saved: Usage[]
+  error?: string
+}
+
+const result = ref<UsagesResult | null>(null)
+const KIND: Record<string, string> = { view: t('view'), matview: t('view materializada'), function: t('função'), procedure: t('procedure'), trigger: t('trigger'), event: t('evento'), package: t('pacote'), macro: t('macro'), saved: t('consulta salva') }
+const ICON: Record<string, string> = { view: 'view', matview: 'matview', function: 'fn', procedure: 'fn', trigger: 'trigger', event: 'calendar', package: 'package', macro: 'fn', saved: 'bookmark' }
 
 onMounted(async () => {
   try {
@@ -28,9 +43,9 @@ onMounted(async () => {
   }
 })
 
-async function open(u) {
+async function open(u: Usage) {
   if (u.kind === 'saved') {
-    const q = (await call('app/savedQueries', { workspaceId: activeId() })).find((x) => x.id === u.id)
+    const q = (await call('app/savedQueries', { workspaceId: activeId() })).find((x: { id: number }) => x.id === u.id)
     if (!q) return toast(t('Consulta não encontrada'), 'error')
     newQueryTab(sess, q.sql, q.title, q.id)
   } else if (u.kind === 'matview') {
@@ -38,17 +53,17 @@ async function open(u) {
   } else openObjectSource(sess, u)
   emit('close')
 }
-const label = (u) => (u.args !== undefined && u.args !== null && (u.kind === 'function' || u.kind === 'procedure') ? `${u.name}(${u.args})` : u.name)
+const label = (u: Usage) => (u.args !== undefined && u.args !== null && (u.kind === 'function' || u.kind === 'procedure') ? `${u.name}(${u.args})` : u.name)
 </script>
 
 <template>
   <Modal :title="t('Usos de {name}', { name })" :subtitle="t('Código no banco (views, funções, procedures, triggers) e consultas salvas que citam esse nome')" width="680px" @close="emit('close')">
     <div v-if="loading" class="muted">{{ t('Procurando…') }}</div>
     <template v-else>
-      <div v-if="result.error" class="tnote"><Icon name="alert" :size="14" /> {{ t('Não deu para ler o código do banco: {error}', { error: result.error }) }}</div>
-      <div v-if="!result.objects.length && !result.saved.length" class="tnote"><Icon name="info" :size="14" /> {{ t('Nenhum uso encontrado.') }}</div>
+      <div v-if="result!.error" class="tnote"><Icon name="alert" :size="14" /> {{ t('Não deu para ler o código do banco: {error}', { error: result!.error }) }}</div>
+      <div v-if="!result!.objects.length && !result!.saved.length" class="tnote"><Icon name="info" :size="14" /> {{ t('Nenhum uso encontrado.') }}</div>
       <div v-else class="list">
-        <button v-for="(u, i) in [...result.objects, ...result.saved]" :key="i" class="use" @click="open(u)">
+        <button v-for="(u, i) in [...result!.objects, ...result!.saved]" :key="i" class="use" @click="open(u)">
           <Icon :name="ICON[u.kind] || 'code'" :size="14" />
           <div class="txt">
             <div class="head"><b>{{ label(u) }}</b> <span class="tbadge">{{ KIND[u.kind] || u.kind }}</span><span v-if="u.table" class="muted"> {{ t('em {table}', { table: u.table }) }}</span></div>

@@ -2,14 +2,71 @@
 // queries. Connections and saved queries belong to a workspace; each carries a
 // uid that stays the same across machines (export files, GitHub sync).
 // here node:sqlite plus a tiny versioned migration list is enough.
-const path = require("node:path");
-const fs = require("node:fs");
-const { DatabaseSync } = require("node:sqlite");
-const crypto = require("node:crypto");
-const ws = require("./workspace.cjs");
-const { t } = require("../../shared/i18n.mjs");
+import path from "node:path";
+import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import crypto from "node:crypto";
+import * as ws from "./workspace.cts";
+import type { WorkspaceDoc } from "./workspace.cts";
+import { t } from "../../shared/i18n.mts";
 
-const MIGRATIONS = [
+// Rows as the tables below store them (JSON columns are text).
+type WorkspaceRow = { id: number; uid: string; name: string; snippets: string; remote: string | null; created_at: string };
+type ConnectionRow = {
+  id: number;
+  workspace_id: number;
+  uid: string;
+  name: string;
+  type: string;
+  config: string;
+  password: string | null;
+  prefs: string;
+  tabs: string;
+  created_at: string;
+  last_used_at: string | null;
+};
+type SavedQueryRow = { id: number; workspace_id: number; uid: string; title: string; sql: string; updated_at: string };
+
+// A connection / saved query read from another tool (app/importConnections).
+interface ImportedConnection {
+  name: unknown;
+  type: string;
+  config: unknown;
+  password?: string | null;
+}
+interface ImportedQuery {
+  title: unknown;
+  sql: unknown;
+}
+
+/** A connection as the renderer saves it (app/saveConnection). */
+export interface ConnectionInput {
+  id?: number;
+  workspaceId?: number;
+  name: string;
+  type: string;
+  config: unknown;
+  password?: string | null;
+}
+
+/** A query run, for app/addHistory. */
+export interface HistoryEntry {
+  connectionId?: number | null;
+  sql: string;
+  durationMs: number;
+  rowCount?: number | null;
+  ok: boolean;
+}
+
+/** A saved query as the renderer saves it (app/saveQuery). */
+export interface QueryInput {
+  id?: number;
+  workspaceId?: number;
+  title: string;
+  sql: string;
+}
+
+const MIGRATIONS: string[] = [
   `create table connections (
      id integer primary key autoincrement,
      name text not null,
@@ -62,11 +119,11 @@ const MIGRATIONS = [
    create index local_history_key on local_history (key, id);`,
 ];
 
-function open(dir) {
+function open(dir: string): DatabaseSync {
   fs.mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(path.join(dir, "graphite.db"));
   db.exec("pragma journal_mode = wal");
-  const version = db.prepare("pragma user_version").get().user_version;
+  const version = (db.prepare("pragma user_version").get() as { user_version: number }).user_version;
   for (let v = version; v < MIGRATIONS.length; v++) {
     db.exec("begin");
     db.exec(MIGRATIONS[v]);
@@ -82,7 +139,8 @@ function open(dir) {
   return db;
 }
 
-const json = (text, fallback) => {
+// Parsed JSON column (its shape is whatever was stored), or the fallback.
+const json = (text: string | null | undefined, fallback: unknown): any => {
   try {
     return text ? JSON.parse(text) : fallback;
   } catch {
@@ -90,7 +148,7 @@ const json = (text, fallback) => {
   }
 };
 
-function tx(db, fn) {
+function tx<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("begin");
   try {
     const r = fn();
@@ -103,15 +161,15 @@ function tx(db, fn) {
 }
 
 // The workspace as a portable document (no secrets).
-function workspaceDoc(db, id) {
-  const w = db.prepare("select * from workspaces where id = ?").get(id);
+function workspaceDoc(db: DatabaseSync, id: number): WorkspaceDoc {
+  const w = db.prepare("select * from workspaces where id = ?").get(id) as WorkspaceRow | undefined;
   if (!w) throw new Error(t("Workspace não encontrado"));
   return ws.normalizeDoc({
     name: w.name,
-    connections: db.prepare("select * from connections where workspace_id = ? order by name, id").all(id).map((c) => ({
+    connections: (db.prepare("select * from connections where workspace_id = ? order by name, id").all(id) as ConnectionRow[]).map((c) => ({
       id: c.uid, name: c.name, type: c.type, config: json(c.config, {}), prefs: json(c.prefs, {}), tabs: json(c.tabs, []),
     })),
-    queries: db.prepare("select * from saved_queries where workspace_id = ? order by title, id").all(id).map((q) => ({ id: q.uid, title: q.title, sql: q.sql })),
+    queries: (db.prepare("select * from saved_queries where workspace_id = ? order by title, id").all(id) as SavedQueryRow[]).map((q) => ({ id: q.uid, title: q.title, sql: q.sql })),
     snippets: json(w.snippets, []),
   });
 }
@@ -119,11 +177,11 @@ function workspaceDoc(db, id) {
 // Makes the workspace match `doc`: upsert by uid, delete what's missing.
 // Passwords of connections that stay are kept; tabs and prefs are written only
 // when they changed (the local ones carry links the document drops).
-function applyWorkspaceDoc(db, id, raw) {
+function applyWorkspaceDoc(db: DatabaseSync, id: number, raw: unknown): number {
   const doc = ws.normalizeDoc(raw);
   return tx(db, () => {
     db.prepare("update workspaces set name = ?, snippets = ? where id = ?").run(doc.name, JSON.stringify(doc.snippets), id);
-    const conns = new Map(db.prepare("select * from connections where workspace_id = ?").all(id).map((c) => [c.uid, c]));
+    const conns = new Map((db.prepare("select * from connections where workspace_id = ?").all(id) as ConnectionRow[]).map((c) => [c.uid, c]));
     for (const c of doc.connections) {
       const cur = conns.get(c.id);
       conns.delete(c.id);
@@ -145,7 +203,7 @@ function applyWorkspaceDoc(db, id, raw) {
       }
     }
     for (const c of conns.values()) db.prepare("delete from connections where id = ?").run(c.id);
-    const queries = new Map(db.prepare("select * from saved_queries where workspace_id = ?").all(id).map((q) => [q.uid, q]));
+    const queries = new Map((db.prepare("select * from saved_queries where workspace_id = ?").all(id) as SavedQueryRow[]).map((q) => [q.uid, q]));
     for (const q of doc.queries) {
       const cur = queries.get(q.id);
       queries.delete(q.id);
@@ -158,19 +216,19 @@ function applyWorkspaceDoc(db, id, raw) {
   });
 }
 
-function handlers(db) {
-  const parseConn = (r) => ({ ...r, config: JSON.parse(r.config), prefs: json(r.prefs, {}), tabs: json(r.tabs, []) });
-  const workspaceRow = (w) => ({ ...w, snippets: json(w.snippets, []), remote: json(w.remote, null) });
+function handlers(db: DatabaseSync) {
+  const parseConn = (r: ConnectionRow) => ({ ...r, config: JSON.parse(r.config), prefs: json(r.prefs, {}), tabs: json(r.tabs, []) });
+  const workspaceRow = (w: WorkspaceRow & { connections: number; queries: number }) => ({ ...w, snippets: json(w.snippets, []), remote: json(w.remote, null) });
   return {
     // --- workspaces ---
     "app/workspaces": () =>
-      db.prepare(
+      (db.prepare(
         `select w.*, (select count(*) from connections c where c.workspace_id = w.id) as connections,
                 (select count(*) from saved_queries q where q.workspace_id = w.id) as queries
            from workspaces w order by w.id`,
-      ).all().map(workspaceRow),
+      ).all() as (WorkspaceRow & { connections: number; queries: number })[]).map(workspaceRow),
 
-    "app/saveWorkspace": ({ workspace }) => {
+    "app/saveWorkspace": ({ workspace }: { workspace: { id?: number; name?: string } }) => {
       const name = String(workspace.name || "").trim() || "Workspace";
       if (workspace.id) {
         db.prepare("update workspaces set name = ? where id = ?").run(name, workspace.id);
@@ -179,8 +237,8 @@ function handlers(db) {
       return Number(db.prepare("insert into workspaces (uid, name) values (?, ?)").run(crypto.randomUUID(), name).lastInsertRowid);
     },
 
-    "app/deleteWorkspace": ({ id }) => {
-      if (db.prepare("select count(*) as n from workspaces").get().n <= 1) throw new Error(t("Não dá para excluir o único workspace."));
+    "app/deleteWorkspace": ({ id }: { id: number }) => {
+      if ((db.prepare("select count(*) as n from workspaces").get() as { n: number }).n <= 1) throw new Error(t("Não dá para excluir o único workspace."));
       tx(db, () => {
         db.prepare("delete from connections where workspace_id = ?").run(id);
         db.prepare("delete from saved_queries where workspace_id = ?").run(id);
@@ -188,20 +246,20 @@ function handlers(db) {
       });
     },
 
-    "app/saveSnippets": ({ id, snippets }) => {
+    "app/saveSnippets": ({ id, snippets }: { id: number; snippets: unknown }) => {
       const clean = ws.normalizeDoc({ snippets }).snippets;
       db.prepare("update workspaces set snippets = ? where id = ?").run(JSON.stringify(clean), id);
       return clean;
     },
 
-    "app/setWorkspaceRemote": ({ id, remote }) => {
+    "app/setWorkspaceRemote": ({ id, remote }: { id: number; remote: unknown }) => {
       db.prepare("update workspaces set remote = ? where id = ?").run(remote ? JSON.stringify(remote) : null, id);
     },
 
-    "app/workspaceDoc": ({ id }) => workspaceDoc(db, id),
-    "app/applyWorkspaceDoc": ({ id, doc }) => applyWorkspaceDoc(db, id, doc),
+    "app/workspaceDoc": ({ id }: { id: number }) => workspaceDoc(db, id),
+    "app/applyWorkspaceDoc": ({ id, doc }: { id: number; doc: unknown }) => applyWorkspaceDoc(db, id, doc),
     // A new workspace from an imported document (fresh uids: a copy, not a link).
-    "app/importWorkspace": ({ doc, name }) => {
+    "app/importWorkspace": ({ doc, name }: { doc: unknown; name?: string }) => {
       const clean = ws.normalizeDoc(doc);
       let wsName = name || clean.name;
       if (db.prepare("select 1 from workspaces where name = ?").get(wsName)) wsName = t("{name} (importado)", { name: wsName });
@@ -217,7 +275,12 @@ function handlers(db) {
 
     // Connections (and saved queries) read from another tool, into an existing
     // workspace or a new one. Passwords arrive already encrypted.
-    "app/importConnections": ({ workspaceId, newName, connections = [], queries = [] }) =>
+    "app/importConnections": ({ workspaceId, newName, connections = [], queries = [] }: {
+      workspaceId?: number | null;
+      newName?: string;
+      connections?: ImportedConnection[];
+      queries?: ImportedQuery[];
+    }) =>
       tx(db, () => {
         let id = workspaceId;
         if (!id) {
@@ -234,24 +297,24 @@ function handlers(db) {
 
     // --- connections ---
     // Without workspaceId: every workspace (AI agents see all saved connections).
-    "app/connections": ({ workspaceId } = {}) =>
-      db
+    "app/connections": ({ workspaceId }: { workspaceId?: number | null } = {}) =>
+      (db
         .prepare(
           `select * from connections ${workspaceId != null ? "where workspace_id = ?" : ""} order by last_used_at desc nulls last, name`,
         )
-        .all(...(workspaceId != null ? [workspaceId] : []))
+        .all(...(workspaceId != null ? [workspaceId] : [])) as ConnectionRow[])
         .map(parseConn),
 
-    "app/setConnPrefs": ({ id, prefs }) => {
-      const cur = json(db.prepare("select prefs from connections where id = ?").get(id)?.prefs, {});
+    "app/setConnPrefs": ({ id, prefs }: { id: number; prefs: Record<string, unknown> }) => {
+      const cur = json((db.prepare("select prefs from connections where id = ?").get(id) as Pick<ConnectionRow, "prefs"> | undefined)?.prefs, {});
       db.prepare("update connections set prefs = ? where id = ?").run(JSON.stringify({ ...cur, ...prefs }), id);
     },
 
-    "app/setConnTabs": ({ id, tabs }) => {
+    "app/setConnTabs": ({ id, tabs }: { id: number; tabs: unknown }) => {
       db.prepare("update connections set tabs = ? where id = ?").run(JSON.stringify(Array.isArray(tabs) ? tabs.slice(0, 50) : []), id);
     },
 
-    "app/saveConnection": ({ conn }) => {
+    "app/saveConnection": ({ conn }: { conn: ConnectionInput }) => {
       const config = JSON.stringify(conn.config);
       if (conn.id) {
         db.prepare(
@@ -267,24 +330,24 @@ function handlers(db) {
       return Number(r.lastInsertRowid);
     },
 
-    "app/deleteConnection": ({ id }) => {
+    "app/deleteConnection": ({ id }: { id: number }) => {
       db.prepare("delete from connections where id = ?").run(id);
     },
 
-    "app/touchConnection": ({ id }) => {
+    "app/touchConnection": ({ id }: { id: number }) => {
       db.prepare(
         `update connections set last_used_at = datetime('now') where id = ?`,
       ).run(id);
     },
 
-    "app/history": ({ connectionId, limit = 200 }) =>
+    "app/history": ({ connectionId, limit = 200 }: { connectionId?: number | null; limit?: number }) =>
       db
         .prepare(
           `select * from history where connection_id is ? order by id desc limit ?`,
         )
         .all(connectionId ?? null, limit),
 
-    "app/addHistory": ({ entry }) => {
+    "app/addHistory": ({ entry }: { entry: HistoryEntry }) => {
       db.prepare(
         `insert into history (connection_id, sql, duration_ms, row_count, ok) values (?, ?, ?, ?, ?)`,
       ).run(
@@ -299,18 +362,18 @@ function handlers(db) {
       ).run();
     },
 
-    "app/clearHistory": ({ connectionId }) => {
+    "app/clearHistory": ({ connectionId }: { connectionId?: number | null }) => {
       db.prepare("delete from history where connection_id is ?").run(
         connectionId ?? null,
       );
     },
 
-    "app/savedQueries": ({ workspaceId } = {}) =>
+    "app/savedQueries": ({ workspaceId }: { workspaceId?: number | null } = {}) =>
       db
         .prepare(`select * from saved_queries ${workspaceId != null ? "where workspace_id = ?" : ""} order by updated_at desc`)
         .all(...(workspaceId != null ? [workspaceId] : [])),
 
-    "app/saveQuery": ({ query }) => {
+    "app/saveQuery": ({ query }: { query: QueryInput }) => {
       if (query.id) {
         db.prepare(
           `update saved_queries set title = ?, sql = ?, updated_at = datetime('now') where id = ?`,
@@ -324,11 +387,11 @@ function handlers(db) {
       );
     },
 
-    "app/localHistory": ({ key, limit = 200 }) =>
+    "app/localHistory": ({ key, limit = 200 }: { key: unknown; limit?: number }) =>
       db.prepare("select id, title, sql, reason, created_at from local_history where key = ? order by id desc limit ?").all(String(key), limit),
 
     // A new version, unless the text is the same as the last one kept.
-    "app/addLocalHistory": ({ key, title, sql, reason }) => {
+    "app/addLocalHistory": ({ key, title, sql, reason }: { key: unknown; title?: string | null; sql: unknown; reason?: string | null }) => {
       if (!key || typeof sql !== "string" || !sql.trim()) return false;
       const last = db.prepare("select sql from local_history where key = ? order by id desc limit 1").get(String(key));
       if (last?.sql === sql) return false;
@@ -339,18 +402,18 @@ function handlers(db) {
     },
 
     // A tab saved as a query keeps its versions under the saved query's key.
-    "app/moveLocalHistory": ({ from, to }) => {
+    "app/moveLocalHistory": ({ from, to }: { from: unknown; to: unknown }) => {
       db.prepare("update local_history set key = ? where key = ?").run(String(to), String(from));
     },
 
-    "app/clearLocalHistory": ({ key }) => {
+    "app/clearLocalHistory": ({ key }: { key: unknown }) => {
       db.prepare("delete from local_history where key = ?").run(String(key));
     },
 
-    "app/deleteQuery": ({ id }) => {
+    "app/deleteQuery": ({ id }: { id: number }) => {
       db.prepare("delete from saved_queries where id = ?").run(id);
     },
   };
 }
 
-module.exports = { open, handlers };
+export { open, handlers };
