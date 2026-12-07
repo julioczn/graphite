@@ -11,6 +11,11 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
   part, CI runs it, and building from source needs Node.js 22.18 or later.
 
 ### Fixed
+- **Table designer: dropping a foreign key failed on Firebird.** Keys were listed under made-up names
+  (`fk_table_column`), so `DROP CONSTRAINT` found nothing; they now carry their real names. Composite foreign keys
+  (Firebird and DuckDB) are shown whole instead of one key per column, in the designer and the ER diagram.
+- **Table designer on DuckDB: changing a foreign key produced SQL DuckDB rejects.** DuckDB can't add or drop foreign keys
+  on an existing table, so the script now says so with a warning; Apply runs only what the database can do.
 - **DynamoDB: editing or deleting items with a binary key failed.** The grid only holds a preview of binary values
   (`\x… (n bytes)`), and that preview was sent as the key. Changes now use the key as stored, from the page on screen.
 - **SQL Server: renaming a table or column in the table designer failed when a name had a quote, a dot or a `]`.**

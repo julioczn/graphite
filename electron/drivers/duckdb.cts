@@ -245,11 +245,16 @@ class DuckdbDriver implements Driver {
     for (const tb of await this.listTables(s)) {
       const list = await this.listColumns(tb.name, s)
       for (const c of list) cols.push({ table: tb.name, kind: tb.type, ...c })
-      for (const c of list.filter((x) => x.references)) {
-        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references!)!
-        fks.push({ name: `fk_${tb.name}_${c.name}`, table: tb.name, columns: [c.name], refSchema: null, refTable, refColumns: [refCol] })
-      }
     }
+    // The constraints as DuckDB names them (it keeps no name given in CREATE
+    // TABLE), composite keys whole.
+    const rows = (await this.query(
+      `select constraint_name as name, table_name, constraint_column_names as cols, referenced_table as ref_table, referenced_column_names as ref_cols
+       from duckdb_constraints() where constraint_type = 'FOREIGN KEY' and database_name = current_database() and schema_name = ?
+       order by table_name, constraint_index`,
+      [s],
+    )) as unknown as { name: string, table_name: string, cols: string[], ref_table: string, ref_cols: string[] }[]
+    for (const r of rows) fks.push({ name: r.name, table: r.table_name, columns: [...r.cols], refSchema: null, refTable: r.ref_table, refColumns: [...r.ref_cols] })
     return erFrom(s, cols, fks)
   }
 }

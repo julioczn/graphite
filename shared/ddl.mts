@@ -281,13 +281,22 @@ export function alterTable(dialect: Dialect, before: DdlTable, after: DdlTable):
 
   // Foreign keys and indexes that will change go first (they may hold the columns).
   const fkDiff = diffNamed(before.foreignKeys || [], after.foreignKeys || [], fkKey)
+  // DuckDB has no ALTER TABLE for foreign keys (neither DROP nor ADD
+  // CONSTRAINT): say so, leave the lines as comments.
+  const fkByHand = dialect === 'duckdb' && (fkDiff.removed.length || fkDiff.added.length)
+  if (fkByHand) warnings.push(t('DuckDB não altera chaves estrangeiras de uma tabela existente: recrie a tabela para mudá-las.'))
+  // (line breaks out: a name with one would end the comment)
+  const fkComment = (fk: DdlForeignKey, what: string) => `-- ${`${tname}: FOREIGN KEY (${list(dialect, fk.columns)}) REFERENCES ${quoteId(dialect, fk.refTable)}`.replace(/[\r\n]+/g, ' ')} — ${what}`
   for (const fk of fkDiff.removed) {
+    if (fkByHand) {
+      out.push(fkComment(fk, t('não removida')))
+      continue
+    }
     // Without the constraint's name there's nothing to drop by: say so instead
     // of emitting DROP CONSTRAINT "undefined".
     if (!fk.name) {
       warnings.push(t('A chave estrangeira ({columns}) → {table} não tem nome conhecido: remova-a à mão.', { columns: fk.columns.join(', '), table: fk.refTable }))
-      // (line breaks out: a name with one would end the comment)
-      out.push(`-- ${`${tname}: FOREIGN KEY (${list(dialect, fk.columns)}) REFERENCES ${quoteId(dialect, fk.refTable)}`.replace(/[\r\n]+/g, ' ')} — ${t('sem nome, não removida')}`)
+      out.push(fkComment(fk, t('sem nome, não removida')))
       continue
     }
     out.push(dropFk(dialect, tname, fk.name))
@@ -326,7 +335,7 @@ export function alterTable(dialect: Dialect, before: DdlTable, after: DdlTable):
   }
 
   for (const ix of ixDiff.added) out.push(createIndex(dialect, table, ix))
-  for (const fk of fkDiff.added) out.push(`ALTER TABLE ${tname} ADD ${fkClause(dialect, fk)};`)
+  for (const fk of fkDiff.added) out.push(fkByHand ? fkComment(fk, t('não criada')) : `ALTER TABLE ${tname} ADD ${fkClause(dialect, fk)};`)
 
   return { statements: out, warnings, recreate: false }
 }

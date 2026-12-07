@@ -360,13 +360,28 @@ class FirebirdDriver implements Driver {
     for (const tb of await this.listTables()) {
       const list = await this.listColumns(tb.name)
       for (const c of list) cols.push({ table: tb.name, kind: tb.type, ...c })
-      const byRef = new Map<string, ErForeignKey>()
-      for (const c of list.filter((x) => x.references)) {
-        const [, refTable, refCol] = /^(.*)\((.*)\)$/.exec(c.references!)!
-        byRef.set(`${c.name}`, { name: `fk_${tb.name}_${c.name}`, table: tb.name, columns: [c.name], refSchema: null, refTable, refColumns: [refCol] })
-      }
-      fks.push(...byRef.values())
     }
+    // Every foreign key under its real name (the one DROP CONSTRAINT needs),
+    // composite keys whole: one row per column, in key order.
+    const rows = await this.query<{ NAME: string, TBL: string, COL: string, REF_TABLE: string, REF_COL: string }>(
+      `select trim(rc.rdb$constraint_name) as name, trim(rc.rdb$relation_name) as tbl, trim(seg.rdb$field_name) as col,
+              trim(rrc.rdb$relation_name) as ref_table, trim(rseg.rdb$field_name) as ref_col
+       from rdb$relation_constraints rc
+       join rdb$ref_constraints ref on ref.rdb$constraint_name = rc.rdb$constraint_name
+       join rdb$relation_constraints rrc on rrc.rdb$constraint_name = ref.rdb$const_name_uq
+       join rdb$index_segments seg on seg.rdb$index_name = rc.rdb$index_name
+       join rdb$index_segments rseg on rseg.rdb$index_name = rrc.rdb$index_name and rseg.rdb$field_position = seg.rdb$field_position
+       where rc.rdb$constraint_type = 'FOREIGN KEY'
+       order by rc.rdb$relation_name, rc.rdb$constraint_name, seg.rdb$field_position`,
+    )
+    const byName = new Map<string, ErForeignKey>()
+    for (const r of rows) {
+      const fk = byName.get(r.NAME) ?? { name: r.NAME, table: r.TBL, columns: [], refSchema: null, refTable: r.REF_TABLE, refColumns: [] }
+      byName.set(r.NAME, fk)
+      fk.columns.push(r.COL)
+      fk.refColumns.push(r.REF_COL)
+    }
+    fks.push(...byName.values())
     return erFrom(null, cols, fks)
   }
 }
