@@ -113,7 +113,11 @@ h1 {
   display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 10px;
   margin: 26px auto 0; color: var(--fg-2); font-size: clamp(18px, 2.6vw, 24px); font-weight: 500;
 }
-.typed-box { display: inline-flex; align-items: baseline; min-width: 11ch; text-align: left; font-family: var(--mono); color: var(--fg); font-weight: 600; }
+.typed-box { display: inline-flex; align-items: baseline; width: 12ch; text-align: left; font-family: var(--mono); color: var(--fg); font-weight: 600; }
+/* Between two names the text is empty: a zero-width space keeps a baseline, so
+   the line doesn't grow (and the page below jump) at every name. Fixed width:
+   the longest name (10 characters) plus the caret. */
+.typed:empty::before { content: "\200b"; }
 .caret { display: inline-block; width: 0.55em; height: 1.05em; margin-left: 2px; align-self: center; background: var(--fg); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .lead { margin: 18px auto 0; max-width: 660px; color: var(--fg-3); font-size: clamp(16px, 2vw, 18px); }
