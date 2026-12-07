@@ -10,7 +10,7 @@
 //   (S, N, BOOL, M/L and sets as JSON); NULL removes the attribute.
 // - No interactive transactions: every AI query needs approval.
 import { sign } from '../lib/sigv4.cts'
-import { normaliseRows } from '../lib/sql.cts'
+import { normalise, normaliseRows } from '../lib/sql.cts'
 import { t } from '../../shared/i18n.mts'
 import type { ColumnInfo, Driver, DriverConfig, ExecResult, IndexInfo, RowsResult, SchemaInfo, SchemaMap, StreamOptions, TableInfo } from './types.cts'
 
@@ -124,6 +124,10 @@ function toAv(v: unknown): AttributeValue {
 const NUMBER = /^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/
 
 const plain = (v: unknown) => (Buffer.isBuffer(v) ? v : v && typeof v === 'object' ? JSON.stringify(v, (k, x) => (x?.type === 'Buffer' ? `<${x.data.length} bytes>` : x)) : v)
+
+// An item's key as the grid sends it back in a change's pk: the key cells as
+// shown (a binary key is its \x… preview, not its bytes).
+const shownKey = (keys: string[], cell: (k: string) => unknown) => JSON.stringify(keys.map((k) => String(cell(k))))
 
 class DynamoDriver implements Driver {
   declare config: DriverConfig
@@ -306,7 +310,7 @@ class DynamoDriver implements Driver {
       if (items.length >= limit) break
     }
     // Raw items of the page on screen: edits keep each attribute's type.
-    this.shown = { table, items: new Map(items.map((it) => [JSON.stringify(keys.map((k) => String(unmarshall(it[k])))), it])) }
+    this.shown = { table, items: new Map(items.map((it) => [shownKey(keys, (k) => normalise(plain(unmarshall(it[k])))), it])) }
     const g = this.grid(items, keys)
     return { fields: g.fields, rows: normaliseRows(g.rows, g.fields), total: null }
   }
@@ -362,11 +366,17 @@ class DynamoDriver implements Driver {
     const keys = d.KeySchema.map((k) => k.AttributeName)
     const keyType = Object.fromEntries(d.AttributeDefinitions.map((a) => [a.AttributeName, a.AttributeType]))
     const shown = this.shown?.table === table ? this.shown.items : new Map()
-    const keyOf = (pk: Record<string, unknown>): Item => Object.fromEntries(keys.map((k) => [k, keyType[k] === 'N' ? { N: String(pk[k]) } : keyType[k] === 'B' ? { B: pk[k] as string } : { S: String(pk[k]) }]))
+    // The key as stored, from the item on screen when there is one: the grid
+    // only has a preview of binary keys, never their bytes.
+    const keyOf = (pk: Record<string, unknown>, raw: Item | undefined): Item => Object.fromEntries(keys.map((k) => {
+      if (raw?.[k]) return [k, raw[k]]
+      if (keyType[k] === 'B') throw new Error(t('{column}: recarregue a tabela para alterar itens com chave binária', { column: k }))
+      return [k, keyType[k] === 'N' ? { N: String(pk[k]) } : { S: String(pk[k]) }]
+    }))
     // One write per item: its edits merge into one update; a delete wins.
     const items = new Map<string, { pk: Record<string, unknown>, del: boolean, set: Map<string, AttributeValue>, remove: Set<string> }>()
     for (const ch of changes) {
-      const id = JSON.stringify(keys.map((k) => String(ch.pk[k])))
+      const id = shownKey(keys, (k) => ch.pk[k])
       const it = items.get(id) || { pk: ch.pk, del: false, set: new Map(), remove: new Set() }
       items.set(id, it)
       if (ch.kind === 'delete') it.del = true
@@ -377,7 +387,7 @@ class DynamoDriver implements Driver {
     if (items.size > 100) throw new Error(t('O DynamoDB aplica no máximo 100 itens por vez; aplique em partes'))
     const writes = [...items.values()].map((it) => {
       const names: Record<string, string> = { '#k': keys[0] }
-      const base = { TableName: table, Key: keyOf(it.pk), ConditionExpression: 'attribute_exists(#k)', ExpressionAttributeNames: names }
+      const base = { TableName: table, Key: keyOf(it.pk, shown.get(shownKey(keys, (k) => it.pk[k]))), ConditionExpression: 'attribute_exists(#k)', ExpressionAttributeNames: names }
       if (it.del) return { Delete: base }
       const values: Record<string, AttributeValue> = {}
       const set = [...it.set].map(([col, av], i) => ((names['#s' + i] = col), (values[':s' + i] = av), `#s${i} = :s${i}`))
