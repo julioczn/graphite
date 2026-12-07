@@ -78,6 +78,13 @@
     "Several connections at once, side by side",
     "Editable data grid for SQL and NoSQL",
     "ER diagrams",
+    "Visual table designer",
+    "Import from CSV, JSON and Excel",
+    "Copy data between connections and engines",
+    "Visual query plans with EXPLAIN ANALYZE",
+    "Schema compare and data compare with sync scripts",
+    "Test data generator",
+    "Charts of query results",
     "Backup, restore and export",
     "AI assistant (bring your own key)",
     "Built-in MCP server",
@@ -120,7 +127,7 @@
       "name": "Is Graphite an alternative to DBeaver, TablePlus, DataGrip or Beekeeper Studio?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "It covers the same daily work (browsing, querying, editing rows in the grid, ER diagrams, backup and export) for SQL and NoSQL databases in one app. It also imports your saved connections from 13 tools, including DBeaver, DataGrip, Beekeeper Studio, TablePlus, Navicat, pgAdmin, MySQL Workbench and HeidiSQL."
+        "text": "It covers the same daily work (browsing, querying, editing rows in the grid, designing tables, importing data, query plans, schema and data compare, ER diagrams, backup and export) for SQL and NoSQL databases in one app. It also imports your saved connections from 13 tools, including DBeaver, DataGrip, Beekeeper Studio, TablePlus, Navicat, pgAdmin, MySQL Workbench and HeidiSQL."
       }
     },
     {
@@ -245,7 +252,7 @@
         <article class="card reveal">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>
           <h3 data-i18n="f2.t">A real SQL editor</h3>
-          <p data-i18n="f2.d">Autocomplete for tables and columns, run everything or just the statement under the cursor, several results per run with a row limit you pick in the status bar, and snippets like <code>sel</code>, <code>ij</code> or <code>ups</code>.</p>
+          <p data-i18n="f2.d">Autocomplete for tables and columns, run everything or just the statement under the cursor, snippets like <code>sel</code> or <code>ij</code>, a formatter, warnings for an <code>UPDATE</code> without <code>WHERE</code>, Vim mode and a local history of every tab.</p>
         </article>
         <article class="card reveal">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM12 4v16"/></svg>
@@ -296,6 +303,21 @@
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/></svg>
           <h3 data-i18n="f12.t">Picks up where you left off</h3>
           <p data-i18n="f12.d">Tabs come back when you reconnect, even on another computer. Your own snippets expand in the editor. And the app updates itself, checked against GitHub's SHA-256.</p>
+        </article>
+        <article class="card reveal">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11M3 10h7M3 15h5M13 20h-3v-3l8-8 3 3z"/></svg>
+          <h3 data-i18n="f13.t">Tables, functions and the rest</h3>
+          <p data-i18n="f13.d">Design a table in a form and see the <code>CREATE</code> or <code>ALTER</code> before it runs. Views, functions, procedures, triggers and sequences sit under the tables, with their code a click away and Find usages for each.</p>
+        </article>
+        <article class="card reveal">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>
+          <h3 data-i18n="f14.t">Bring data in, move it across</h3>
+          <p data-i18n="f14.d">Import CSV, JSON or Excel with column mapping and type guessing, copy tables or query results to another connection — even another engine — and fill a table with realistic test data.</p>
+        </article>
+        <article class="card reveal">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V4M16 20v-6M21 20H3"/></svg>
+          <h3 data-i18n="f15.t">Plans, compares and charts</h3>
+          <p data-i18n="f15.d">Read <code>EXPLAIN</code> as a tree with real times, compare two schemas or two tables and get the script that makes them match, chart a result, and watch sessions and locks in the admin tab.</p>
         </article>
       </div>
     </section>
@@ -370,6 +392,14 @@
             <tr><th scope="row" data-i18n="cmp.r.multi">Several connections at once, side by side</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.c.win">Side by side only in separate windows</span></td><td class="p"><span data-i18n="cmp.c.bk">One connection per window</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.c.win">Side by side only in separate windows</span></td><td class="p"><span data-i18n="cmp.c.dbg">Side by side in Premium only</span></td></tr>
             <tr><th scope="row" data-i18n="cmp.r.sync">Sync connections and saved queries</th><td class="y"><span data-i18n="cmp.s.g">Your private GitHub repo, free</span></td><td class="p"><span data-i18n="cmp.s.db">Git in Enterprise and Ultimate</span></td><td class="p"><span data-i18n="cmp.s.dg">Project files in your VCS</span></td><td class="p"><span data-i18n="cmp.s.tp">Connections via iCloud or Dropbox</span></td><td class="p"><span data-i18n="cmp.s.bk">Cloud workspaces, paid</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="p"><span data-i18n="cmp.s.nv">Navicat Cloud</span></td><td class="p"><span data-i18n="cmp.s.dbg">Cloud, 5 free connections</span></td></tr>
             <tr><th scope="row" data-i18n="cmp.r.import">Import connections from other tools</th><td class="y"><span data-i18n="cmp.i.g">13 tools</span></td><td class="p"><span data-i18n="cmp.i.db">6 tools</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.imp">Import CSV and Excel, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.im.db">CSV; Excel PRO</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.im.csv">CSV only</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="p"><span data-i18n="cmp.im.csv">CSV only</span></td><td class="p"><span data-i18n="cmp.im.nv">CSV; Excel paid</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.xfer">Copy tables between connections, across engines</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.x.tp">Whole database, same engine</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.plan">Visual query plan, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.pl.db">Table view; diagram PRO</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.scmp">Schema compare with migration script, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.sc.db">Report only; script PRO</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="p"><span data-i18n="cmp.prem">Premium only</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.dcmp">Data compare with sync script, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.pro">PRO only</span></td><td class="p"><span data-i18n="cmp.dc.dg">Diff only, no script</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="p"><span data-i18n="cmp.prem">Premium only</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.mock">Test data generator, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.pro">PRO only</span></td><td class="p"><span data-i18n="cmp.mk.dg">Third-party plugin</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.chart">Charts of query results, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.pro">PRO only</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="p"><span data-i18n="cmp.prem">Premium only</span></td></tr>
+            <tr><th scope="row" data-i18n="cmp.r.sess">Sessions and locks, with cancel and kill</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="p"><span data-i18n="cmp.ss.tp">Process list, no locks</span></td><td class="n"><span aria-hidden="true">—</span><span class="sr" data-i18n="cmp.no">No</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="p"><span data-i18n="cmp.ss.tp">Process list, no locks</span></td></tr>
             <tr><th scope="row" data-i18n="cmp.r.er">ER diagrams, free</th><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.prem">Premium only</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td></tr>
             <tr><th scope="row" data-i18n="cmp.r.backup">Backup and restore</th><td class="y"><span data-i18n="cmp.b.g">Built in, no pg_dump needed</span></td><td class="p"><span data-i18n="cmp.b.db">Via pg_dump / mysqldump</span></td><td class="p"><span data-i18n="cmp.b.dg">Via external tools</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.paid">Paid</span></td><td class="y"><span aria-hidden="true">✓</span><span class="sr" data-i18n="cmp.yes">Yes</span></td><td class="p"><span data-i18n="cmp.prem">Premium only</span></td><td class="p"><span data-i18n="cmp.b.dbg">Partly</span></td></tr>
             <tr><th scope="row" data-i18n="cmp.r.size">macOS download (Apple Silicon)</th><td class="num">173 MB</td><td class="num">124 MB</td><td class="num">1.18 GB</td><td class="num">165 MB</td><td class="num">378 MB</td><td class="num">234 MB</td><td class="num">331 MB</td><td class="num">202 MB</td></tr>
@@ -382,7 +412,7 @@
         <ol class="bars" aria-label="Download size">
           <li class="bar" title="DBeaver CE 26.2.5: 124 MB"><span class="bn">DBeaver CE <small>26.2.5</small></span><span class="bt"><span class="bf" style="width:10.6%"></span></span><span class="bv">124 MB</span></li>
           <li class="bar" title="TablePlus 27.4.0: 165 MB"><span class="bn">TablePlus <small>27.4.0</small></span><span class="bt"><span class="bf" style="width:14.0%"></span></span><span class="bv">165 MB</span></li>
-          <li class="bar me" title="Graphite 0.13.0: 173 MB"><span class="bn">Graphite <small>0.13.0</small></span><span class="bt"><span class="bf" style="width:14.7%"></span></span><span class="bv">173 MB</span></li>
+          <li class="bar me" title="Graphite 0.19.0: 173 MB"><span class="bn">Graphite <small>0.19.0</small></span><span class="bt"><span class="bf" style="width:14.7%"></span></span><span class="bv">173 MB</span></li>
           <li class="bar" title="DbGate 7.3.6: 202 MB"><span class="bn">DbGate <small>7.3.6</small></span><span class="bt"><span class="bf" style="width:17.2%"></span></span><span class="bv">202 MB</span></li>
           <li class="bar" title="pgAdmin 4 9.19: 234 MB"><span class="bn">pgAdmin 4 <small>9.19</small></span><span class="bt"><span class="bf" style="width:19.9%"></span></span><span class="bv">234 MB</span></li>
           <li class="bar" title="Navicat 18: 331 MB"><span class="bn">Navicat <small>18</small></span><span class="bt"><span class="bf" style="width:28.1%"></span></span><span class="bv">331 MB</span></li>
@@ -390,7 +420,7 @@
           <li class="bar" title="DataGrip 2026.3: 1.18 GB"><span class="bn">DataGrip <small>2026.3</small></span><span class="bt"><span class="bf" style="width:100.0%"></span></span><span class="bv">1.18 GB</span></li>
         </ol>
       </div>
-      <p class="cmp-note"><span data-i18n="cmp.note">Checked on 23 November 2026 against each vendor&#x27;s own site, pricing page, docs and releases. ✓ means included in the free version; — means not offered, or not found in the vendor&#x27;s docs. Prices in US dollars, lowest paid tier. ¹ TablePlus doesn&#x27;t say whether AI and MCP work in its free version.</span> <a href="https://github.com/julioczn/graphite/issues/new" data-i18n="cmp.fix">Something out of date? Open an issue.</a></p>
+      <p class="cmp-note"><span data-i18n="cmp.note">Checked on 6 December 2026 against each vendor&#x27;s own site, pricing page, docs and releases. ✓ means included in the free version; — means not offered, or not found in the vendor&#x27;s docs. Prices in US dollars, lowest paid tier. ¹ TablePlus doesn&#x27;t say whether AI and MCP work in its free version.</span> <a href="https://github.com/julioczn/graphite/issues/new" data-i18n="cmp.fix">Something out of date? Open an issue.</a></p>
     </section>
 
     <section id="download" class="wrap section">
@@ -461,7 +491,7 @@ sudo pacman -U ./graphite-dbclient-*-x86_64.pacman</code></pre>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq.q4">Is Graphite an alternative to DBeaver, TablePlus, DataGrip or Beekeeper Studio?</summary>
-          <p data-i18n="faq.a4">It covers the same daily work (browsing, querying, editing rows in the grid, ER diagrams, backup and export) for SQL and NoSQL databases in one app. It also imports your saved connections from 13 tools, including DBeaver, DataGrip, Beekeeper Studio, TablePlus, Navicat, pgAdmin, MySQL Workbench and HeidiSQL.</p>
+          <p data-i18n="faq.a4">It covers the same daily work (browsing, querying, editing rows in the grid, designing tables, importing data, query plans, schema and data compare, ER diagrams, backup and export) for SQL and NoSQL databases in one app. It also imports your saved connections from 13 tools, including DBeaver, DataGrip, Beekeeper Studio, TablePlus, Navicat, pgAdmin, MySQL Workbench and HeidiSQL.</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq.q5">Can I use AI with my databases?</summary>
