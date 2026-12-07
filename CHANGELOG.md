@@ -10,6 +10,14 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
   Vue renderer, the build scripts and the website script. No change in behaviour. `npm run typecheck` checks every
   part, CI runs it, and building from source needs Node.js 22.18 or later.
 
+### Fixed
+- **DynamoDB: editing or deleting items with a binary key failed.** The grid only holds a preview of binary values
+  (`\x… (n bytes)`), and that preview was sent as the key. Changes now use the key as stored, from the page on screen.
+- **SQL Server: renaming a table or column in the table designer failed when a name had a quote, a dot or a `]`.**
+  `sp_rename` now gets each part bracketed and the quotes escaped.
+- **Table designer: dropping a foreign key whose name isn't known generated `DROP CONSTRAINT "undefined"`.** The
+  script now leaves a comment and a warning to drop it by hand.
+
 ## [0.19.0] - 2026-12-04
 
 ### Added

@@ -92,6 +92,12 @@ export function qualify(dialect: Dialect, name: string, schema?: string | null):
   return schema && dialect !== 'sqlite' && dialect !== 'firebird' ? `${quoteId(dialect, schema)}.${quoteId(dialect, name)}` : quoteId(dialect, name)
 }
 
+// sp_rename's first argument is an object name SQL Server parses (dots split
+// it), so each part is bracketed; the new name is taken literally. Both are
+// string literals, so quotes are doubled.
+const mssqlObject = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).map((p) => quoteId('mssql', p!)).join('.')
+const mssqlString = (s: string) => `N'${s.replace(/'/g, "''")}'`
+
 const list = (dialect: Dialect, cols: string[]) => cols.map((c) => quoteId(dialect, c)).join(', ')
 
 // --- column types --------------------------------------------------------------------
@@ -264,7 +270,7 @@ export function alterTable(dialect: Dialect, before: DdlTable, after: DdlTable):
 
   if (after.name !== before.name) {
     out.push(dialect === 'mssql'
-      ? `EXEC sp_rename '${(before.schema ? before.schema + '.' : '') + before.name.replace(/'/g, "''")}', '${after.name.replace(/'/g, "''")}';`
+      ? `EXEC sp_rename ${mssqlString(mssqlObject(before.schema, before.name))}, ${mssqlString(after.name)};`
       : dialect === 'mysql' ? `RENAME TABLE ${tname} TO ${qualify(dialect, after.name, before.schema)};`
       : dialect === 'clickhouse' ? `RENAME TABLE ${tname} TO ${qualify(dialect, after.name, before.schema)};`
       : dialect === 'firebird' ? (warnings.push(t('Firebird não renomeia tabelas: crie outra e copie os dados.')), `-- ALTER TABLE ${tname} RENAME TO ${q(after.name)}; -- não suportado`)
@@ -275,7 +281,17 @@ export function alterTable(dialect: Dialect, before: DdlTable, after: DdlTable):
 
   // Foreign keys and indexes that will change go first (they may hold the columns).
   const fkDiff = diffNamed(before.foreignKeys || [], after.foreignKeys || [], fkKey)
-  for (const fk of fkDiff.removed) out.push(dropFk(dialect, tname, fk.name!))
+  for (const fk of fkDiff.removed) {
+    // Without the constraint's name there's nothing to drop by: say so instead
+    // of emitting DROP CONSTRAINT "undefined".
+    if (!fk.name) {
+      warnings.push(t('A chave estrangeira ({columns}) → {table} não tem nome conhecido: remova-a à mão.', { columns: fk.columns.join(', '), table: fk.refTable }))
+      // (line breaks out: a name with one would end the comment)
+      out.push(`-- ${`${tname}: FOREIGN KEY (${list(dialect, fk.columns)}) REFERENCES ${quoteId(dialect, fk.refTable)}`.replace(/[\r\n]+/g, ' ')} — ${t('sem nome, não removida')}`)
+      continue
+    }
+    out.push(dropFk(dialect, tname, fk.name))
+  }
   const ixDiff = diffNamed((before.indexes || []).filter((i) => !i.primary), (after.indexes || []).filter((i) => !i.primary), ixKey)
   for (const ix of ixDiff.removed) out.push(dropIndex(dialect, table, ix.name))
 
@@ -286,7 +302,7 @@ export function alterTable(dialect: Dialect, before: DdlTable, after: DdlTable):
   for (const c of kept) {
     if (c.name === c.orig) continue
     out.push(dialect === 'mssql'
-      ? `EXEC sp_rename '${(table.schema ? table.schema + '.' : '') + table.name}.${c.orig}', '${c.name}', 'COLUMN';`
+      ? `EXEC sp_rename ${mssqlString(mssqlObject(table.schema, table.name, c.orig))}, ${mssqlString(c.name)}, 'COLUMN';`
       : dialect === 'firebird' ? `ALTER TABLE ${tname} ALTER COLUMN ${q(c.orig!)} TO ${q(c.name)};`
       : `ALTER TABLE ${tname} RENAME COLUMN ${q(c.orig!)} TO ${q(c.name)};`)
   }
