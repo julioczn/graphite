@@ -112,7 +112,8 @@ function inferTypes(fields: readonly unknown[], rows: readonly (readonly unknown
   return fields.map((_, i): CanonicalType => {
     const values = rows.map((r) => r[i]).filter((v) => v !== null && v !== undefined && v !== '')
     if (!values.length) return { kind: 'text' }
-    const all = (re: RegExp | 'num') => values.every((v) => typeof v === 'number' ? re === 'num' : (re as RegExp).test(String(v).trim()))
+    // Text patterns only: a number from JSON or Excel never matches one.
+    const all = (re: RegExp) => values.every((v) => typeof v !== 'number' && re.test(String(v).trim()))
     if (values.every((v) => typeof v === 'boolean') || all(/^(true|false|t|f|yes|no|sim|não)$/i)) return { kind: 'bool' }
     const nums = values.map((v) => (typeof v === 'number' ? String(v) : number(v, opts.decimal)))
     if (nums.every((s) => /^[-+]?\d+$/.test(s))) {
