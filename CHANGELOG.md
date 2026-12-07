@@ -5,6 +5,11 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Changed
+- **The code base is now TypeScript** (strict), in the main and utility processes, the drivers, the shared code, the
+  Vue renderer, the build scripts and the website script. No change in behaviour. `npm run typecheck` checks every
+  part, CI runs it, and building from source needs Node.js 22.18 or later.
+
 ## [0.19.0] - 2026-12-04
 
 ### Added

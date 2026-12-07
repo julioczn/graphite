@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Approval of SQL that an AI agent wants to run and that is not a plain read.
 // Shown above everything; one request at a time, oldest first.
 import { computed, ref, watch, nextTick } from 'vue'
@@ -6,12 +6,15 @@ import { ai, decide } from '../lib/ai'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 
+/** A statement of an approval request (electron/lib/aiquery.cts classify). */
+interface ApprovalStatement { sql: string; command: string; read: boolean; why: string | null }
+
 const req = computed(() => ai.approvals[0])
-const rejectBtn = ref(null)
+const rejectBtn = ref<HTMLButtonElement | null>(null)
 const busy = ref(false)
 
-const writes = computed(() => req.value?.statements.filter((s) => !s.read).length ?? 0)
-const mysqlDdl = computed(() => req.value?.dialect === 'mysql' && req.value.statements.some((s) => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE)$/.test(s.command)))
+const writes = computed(() => req.value?.statements.filter((s: ApprovalStatement) => !s.read).length ?? 0)
+const mysqlDdl = computed(() => req.value?.dialect === 'mysql' && req.value.statements.some((s: ApprovalStatement) => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE)$/.test(s.command)))
 
 // Start on "Recusar": Enter right after the dialog pops up must not approve.
 watch(() => req.value?.id, async (id) => {
@@ -20,7 +23,7 @@ watch(() => req.value?.id, async (id) => {
   rejectBtn.value?.focus()
 }, { immediate: true })
 
-async function answer(ok) {
+async function answer(ok: boolean) {
   if (!req.value || busy.value) return
   busy.value = true
   try {

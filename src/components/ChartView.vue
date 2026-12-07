@@ -1,12 +1,13 @@
-<script setup>
+<script setup lang="ts">
 // A chart of a query result: pick the X column and up to eight numeric
 // columns. Lines for dates / ordered numbers, bars for categories. One series
 // is drawn in the app's ink; several take the validated categorical palette
 // (dark steps, fixed order) and get a legend. Hover shows the values.
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import type { PropType } from 'vue'
 import { t, i18n } from '../lib/i18n'
 
-const props = defineProps({ fields: Array, rows: Array })
+const props = defineProps({ fields: { type: Array as PropType<string[]>, required: true }, rows: { type: Array as PropType<unknown[][]>, required: true } })
 
 // Categorical palette, dark steps (checked against --surface-2 #141414 with
 // the dataviz validator: CVD ΔE ≥ 10.1, normal-vision ΔE ≥ 21.1, contrast ≥ 3:1).
@@ -15,8 +16,8 @@ const INK = '#d9d9d9'
 const MAX_BARS = 60
 const MAX_POINTS = 5000
 
-const num = (v) => (v === null || v === undefined || v === '' ? null : typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(String(v).trim()) ? Number(v) : NaN)
-const isDate = (v) => v instanceof Date || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(v))
+const num = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(String(v).trim()) ? Number(v) : NaN)
+const isDate = (v: unknown) => v instanceof Date || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(v))
 const sample = computed(() => props.rows.slice(0, 200))
 const kinds = computed(() => props.fields.map((_, c) => {
   const vals = sample.value.map((r) => r[c]).filter((v) => v !== null && v !== undefined && v !== '')
@@ -28,7 +29,7 @@ const kinds = computed(() => props.fields.map((_, c) => {
 const numeric = computed(() => props.fields.map((f, i) => ({ f, i })).filter(({ i }) => kinds.value[i] === 'number'))
 
 const x = ref(0)
-const ys = ref([])
+const ys = ref<number[]>([])
 const type = ref('auto')
 watch(() => props.fields, () => {
   // X: the first date / text column, else the first column. Y: one numeric column
@@ -42,8 +43,8 @@ watch(() => props.fields, () => {
 
 const xKind = computed(() => kinds.value[x.value])
 const form = computed(() => (type.value !== 'auto' ? type.value : xKind.value === 'date' || (xKind.value === 'number' && props.rows.length > MAX_BARS) ? 'line' : 'bar'))
-const color = (k) => (ys.value.length === 1 ? INK : SERIES[k % SERIES.length])
-function toggleY(i) {
+const color = (k: number) => (ys.value.length === 1 ? INK : SERIES[k % SERIES.length])
+function toggleY(i: number) {
   const at = ys.value.indexOf(i)
   if (at >= 0) ys.value.splice(at, 1)
   else if (ys.value.length < SERIES.length) ys.value.push(i)
@@ -54,44 +55,44 @@ const data = computed(() => {
   const xi = x.value
   const line = form.value === 'line'
   let pts = props.rows.map((r) => ({ label: r[xi], xv: xKind.value === 'date' ? Date.parse(String(r[xi]).replace(' ', 'T')) : xKind.value === 'number' ? num(r[xi]) : null, ys: ys.value.map((c) => num(r[c])) }))
-  if (line && xKind.value !== 'text') pts = pts.filter((p) => Number.isFinite(p.xv)).sort((a, b) => a.xv - b.xv)
+  if (line && xKind.value !== 'text') pts = pts.filter((p) => Number.isFinite(p.xv)).sort((a, b) => a.xv! - b.xv!)
   const truncated = pts.length > (line ? MAX_POINTS : MAX_BARS)
   return { pts: pts.slice(0, line ? MAX_POINTS : MAX_BARS), truncated, total: pts.length }
 })
 
 // --- layout ------------------------------------------------------------------------------
-const host = ref(null)
+const host = ref<HTMLDivElement | null>(null)
 const W = ref(800)
 const H = ref(360)
-let ro
+let ro: ResizeObserver | undefined
 onMounted(() => {
   ro = new ResizeObserver(([e]) => {
     W.value = Math.max(320, e.contentRect.width)
     H.value = Math.max(200, e.contentRect.height)
   })
-  ro.observe(host.value)
+  ro.observe(host.value!)
 })
 onBeforeUnmount(() => ro?.disconnect())
 
-const fmt = (v) => (v === null || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1e6 ? new Intl.NumberFormat(i18n.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(v) : new Intl.NumberFormat(i18n.locale, { maximumFractionDigits: 2 }).format(v))
+const fmt = (v: number | null) => (v === null || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1e6 ? new Intl.NumberFormat(i18n.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(v) : new Intl.NumberFormat(i18n.locale, { maximumFractionDigits: 2 }).format(v))
 const pad = computed(() => ({ l: 56, r: 16, t: 12, b: form.value === 'bar' ? 64 : 30 }))
 const inner = computed(() => ({ w: W.value - pad.value.l - pad.value.r, h: H.value - pad.value.t - pad.value.b }))
 
 // Nice y ticks, always including zero for bars.
 const yScale = computed(() => {
-  const vals = data.value.pts.flatMap((p) => p.ys).filter((v) => v !== null && Number.isFinite(v))
+  const vals = data.value.pts.flatMap((p) => p.ys).filter((v): v is number => v !== null && Number.isFinite(v))
   let lo = Math.min(0, ...(vals.length ? vals : [0]))
   let hi = Math.max(...(vals.length ? vals : [1]))
   if (form.value === 'line' && vals.length && Math.min(...vals) > 0) lo = Math.min(...vals)
   if (hi === lo) hi = lo + 1
   const step0 = (hi - lo) / 5
   const mag = 10 ** Math.floor(Math.log10(step0))
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0)
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0)!
   lo = Math.floor(lo / step) * step
   hi = Math.ceil(hi / step) * step
-  const ticks = []
+  const ticks: number[] = []
   for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Number(v.toPrecision(12)))
-  return { lo, hi, ticks, y: (v) => pad.value.t + inner.value.h - ((v - lo) / (hi - lo)) * inner.value.h }
+  return { lo, hi, ticks, y: (v: number) => pad.value.t + inner.value.h - ((v - lo) / (hi - lo)) * inner.value.h }
 })
 
 const xPos = computed(() => {
@@ -99,21 +100,21 @@ const xPos = computed(() => {
   const n = pts.length
   if (form.value === 'bar' || xKind.value === 'text') {
     const band = inner.value.w / Math.max(n, 1)
-    return { band, at: (i) => pad.value.l + band * (i + 0.5) }
+    return { band, at: (i: number) => pad.value.l + band * (i + 0.5) }
   }
   const lo = pts[0]?.xv ?? 0
   const hi = pts[n - 1]?.xv ?? 1
-  return { band: 0, at: (i) => pad.value.l + (hi === lo ? inner.value.w / 2 : ((pts[i].xv - lo) / (hi - lo)) * inner.value.w) }
+  return { band: 0, at: (i: number) => pad.value.l + (hi === lo ? inner.value.w / 2 : ((pts[i].xv! - lo) / (hi - lo)) * inner.value.w) }
 })
 
-const label = (v) => (v === null || v === undefined ? 'NULL' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v))
-const short = (s, n = 14) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+const label = (v: unknown) => (v === null || v === undefined ? 'NULL' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v))
+const short = (s: string, n = 14) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 const xTicks = computed(() => {
   const n = data.value.pts.length
   if (!n) return []
   const room = form.value === 'bar' ? Math.max(1, Math.floor(inner.value.w / 26)) : Math.max(2, Math.floor(inner.value.w / 110))
   const every = Math.max(1, Math.ceil(n / room))
-  const out = []
+  const out: { i: number; x: number; text: string }[] = []
   for (let i = 0; i < n; i += every) out.push({ i, x: xPos.value.at(i), text: short(label(data.value.pts[i].label), form.value === 'bar' ? 12 : 20) })
   return out
 })
@@ -126,7 +127,7 @@ const bars = computed(() => {
   const w = Math.max(2, Math.min(24, (slot - 2 * (k - 1)) / k))
   const groupW = w * k + 2 * (k - 1)
   const y0 = yScale.value.y(0)
-  const out = []
+  const out: { d: string; color: string; i: number; s: number }[] = []
   data.value.pts.forEach((p, i) => {
     const left = xPos.value.at(i) - groupW / 2
     p.ys.forEach((v, s) => {
@@ -161,9 +162,9 @@ const lines = computed(() => {
 })
 
 // --- hover -------------------------------------------------------------------------------
-const hover = ref(null) // index into pts
-function onMove(e) {
-  const r = e.currentTarget.getBoundingClientRect()
+const hover = ref<number | null>(null) // index into pts
+function onMove(e: MouseEvent) {
+  const r = (e.currentTarget as Element).getBoundingClientRect()
   const mx = e.clientX - r.left
   const pts = data.value.pts
   if (!pts.length) return
@@ -228,8 +229,8 @@ const tip = computed(() => {
         <path v-for="(b, k) in bars" :key="k" :d="b.d" :fill="b.color" :opacity="hover === null || hover === b.i ? 1 : 0.45" />
         <path v-for="l in lines" :key="l.s" :d="l.d" :stroke="l.color" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
         <template v-if="tip && form === 'line'">
-          <circle v-for="(_, s) in ys" v-show="Number.isFinite(data.pts[hover].ys[s]) && data.pts[hover].ys[s] !== null" :key="s" :cx="tip.x"
-                  :cy="yScale.y(data.pts[hover].ys[s] ?? 0)" r="4" :fill="color(s)" stroke="#141414" stroke-width="2" />
+          <circle v-for="(_, s) in ys" v-show="Number.isFinite(data.pts[hover!].ys[s]) && data.pts[hover!].ys[s] !== null" :key="s" :cx="tip.x"
+                  :cy="yScale.y(data.pts[hover!].ys[s] ?? 0)" r="4" :fill="color(s)" stroke="#141414" stroke-width="2" />
         </template>
       </svg>
       <div v-if="tip" class="tip" :style="{ left: tip.left ? 'auto' : tip.x + 12 + 'px', right: tip.left ? W - tip.x + 12 + 'px' : 'auto' }">

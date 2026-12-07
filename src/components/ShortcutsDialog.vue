@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Every keyboard shortcut, grouped by where it works. Opened from the keyboard
 // button (activity bar / connection screen) or Mod+Shift+/ ("Mod+?").
 import { ref, computed } from 'vue'

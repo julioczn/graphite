@@ -1,0 +1,13 @@
+{
+  // Build scripts run straight by Node (type stripping) and the Vite config.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "lib": ["es2023"],
+    "types": ["node"]
+  },
+  "include": ["scripts/**/*", "vite.config.ts"]
+}

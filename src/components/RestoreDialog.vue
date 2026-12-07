@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { reactive, computed } from 'vue'
 import { bridge } from '../lib/api'
 import { startJob, toast, useSession } from '../lib/store'
@@ -8,7 +8,7 @@ import { t } from '../lib/i18n'
 
 const sess = useSession()
 
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 const c = sess.connection
 const isMysql = c.dialect === 'mysql'
 const target = c.dialect === 'postgres' ? t('{database} · schema {schema}', { database: c.database, schema: c.schema }) : c.schema || c.database

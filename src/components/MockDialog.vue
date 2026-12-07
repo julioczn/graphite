@@ -1,16 +1,40 @@
-<script setup>
+<script setup lang="ts">
 // Fill a table with plausible test data. Each column gets a generator
 // suggested from its name and type (editable); foreign keys pick values that
 // exist in the referenced table. A sample of rows is shown before running.
-import { reactive, ref, computed, onMounted } from 'vue'
+import { reactive, ref, computed, onMounted, type PropType } from 'vue'
 import { call } from '../lib/api'
 import { startJob, toast, tableKey, useSession } from '../lib/store'
 import { t } from '../lib/i18n'
+import type { TableRef } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
-const props = defineProps({ table: { type: Object, required: true } }) // { name, schema }
-const emit = defineEmits(['close'])
+// A column's generator (electron/lib/mock.cts). Range fields hold the
+// inputs' text until specs() turns them into numbers.
+interface Gen {
+  kind: string
+  min?: number | string | null
+  max?: number | string | null
+  decimals?: number | string | null
+  value?: string
+  values?: string[]
+  valuesText?: string
+  [key: string]: unknown
+}
+interface MockColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primary?: boolean
+  unique?: boolean
+  references?: string | null
+  gen: Gen
+}
+interface Sample { fields: string[]; rows: unknown[][]; error?: string }
+
+const props = defineProps({ table: { type: Object as PropType<TableRef>, required: true } }) // { name, schema }
+const emit = defineEmits<{ close: [] }>()
 const sess = useSession()
 
 const KINDS = computed(() => [
@@ -22,15 +46,15 @@ const KINDS = computed(() => [
 const RANGE = new Set(['int', 'decimal', 'date', 'timestamp'])
 
 const loading = ref(true)
-const error = ref(null)
-const columns = ref([])
-const sample = ref(null)
+const error = ref<string | null>(null)
+const columns = ref<MockColumn[]>([])
+const sample = ref<Sample | null>(null)
 const previewing = ref(false)
 const form = reactive({ count: 1000, nullRate: 5, busy: false })
 
 onMounted(async () => {
   try {
-    const p = await call('mock/plan', { sId: sess.key, table: props.table.name, schema: props.table.schema ?? null })
+    const p: { columns: MockColumn[]; sample: Sample } = await call('mock/plan', { sId: sess.key, table: props.table.name, schema: props.table.schema ?? null })
     columns.value = p.columns.map((c) => ({ ...c, gen: { ...c.gen, valuesText: (c.gen.values || []).join(', ') } }))
     sample.value = p.sample
   } catch (e) {
@@ -43,7 +67,7 @@ onMounted(async () => {
 const specs = () => columns.value.map((c) => {
   const { valuesText, ...g } = c.gen
   if (g.kind === 'list' || g.kind === 'status') g.values = String(valuesText || '').split(',').map((x) => x.trim()).filter(Boolean)
-  for (const k of ['min', 'max', 'decimals']) if (g[k] === '' || g[k] === null) delete g[k]; else if (g[k] !== undefined) g[k] = Number(g[k])
+  for (const k of ['min', 'max', 'decimals'] as const) if (g[k] === '' || g[k] === null) delete g[k]; else if (g[k] !== undefined) g[k] = Number(g[k])
   return { name: c.name, gen: g }
 })
 
@@ -58,7 +82,7 @@ async function refresh() {
   }
 }
 
-function setKind(c, kind) {
+function setKind(c: MockColumn, kind: string) {
   c.gen = { kind, valuesText: c.gen.valuesText || '' }
   if (kind === 'int') Object.assign(c.gen, { min: 1, max: 1000 })
   if (kind === 'decimal') Object.assign(c.gen, { min: 1, max: 1000, decimals: 2 })
@@ -79,7 +103,7 @@ async function start() {
     form.busy = false
   }
 }
-const show = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+const show = (v: unknown) => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v))
 </script>
 
 <template>
@@ -103,7 +127,7 @@ const show = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'obje
                 </td>
                 <td>{{ c.type }}</td>
                 <td>
-                  <select class="input" :value="c.gen.kind" @change="setKind(c, $event.target.value)">
+                  <select class="input" :value="c.gen.kind" @change="setKind(c, ($event.target as HTMLSelectElement).value)">
                     <optgroup v-for="g in KINDS" :key="g.group" :label="g.group">
                       <option v-for="[id, label] in g.items" :key="id" :value="id" :disabled="id === 'fk' && !c.references">{{ label }}</option>
                     </optgroup>

@@ -1,52 +1,68 @@
-<script setup>
+<script setup lang="ts">
 // Entity-relationship diagram of the current database / schema.
 // Layout: dagre for tables that have relations, a grid for the rest. Drawing
 // uses SVG attributes (not CSS classes) so an exported SVG/PNG keeps its look.
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, watch, nextTick, type PropType } from 'vue'
 import dagre from '@dagrejs/dagre'
 import { call, bridge } from '../lib/api'
-import { toast, openTableTab, useSession } from '../lib/store'
+import { toast, openTableTab, useSession, type ErTab as ErTabState } from '../lib/store'
 import Icon from './Icon.vue'
 import ErNode from './ErNode.vue'
 import { C, FONT, HEAD, ROW, trunc } from '../lib/erTheme'
 import { t, i18n } from '../lib/i18n'
 
+// er/model: what the drivers' erFrom() builds (electron/lib/sql.cts).
+interface ErColumn { name: string; type: string; nullable: boolean; primary: boolean }
+interface ErTable { name: string; schema?: string | null; type: string; columns: ErColumn[] }
+interface ErRelation { name?: string; from: { table: string; columns: string[] }; to: { table: string; columns: string[] } }
+interface ErModel { schema?: string | null; tables: ErTable[]; relations: ErRelation[] }
+/** A relation on screen: declared, or guessed from a column name. */
+type Relation = ErRelation & { inferred: boolean }
+type Node = (typeof nodes.value)[number]
+type Point = { x: number; y: number }
+type Edge = { id: number; r: Relation; d: string; marks: string }
+type Drag =
+  | { kind: 'node'; name: string; dx: number; dy: number; moved: boolean; id: number; x0: number; y0: number }
+  | { kind: 'pan'; sx: number; sy: number; moved: boolean; id: number; x0: number; y0: number }
+/** A connected group of tables (or a loose one) laid out, before packing. */
+interface Block { w: number; h: number; size: number; place: [string, number, number][]; score?: number }
+
 const sess = useSession()
 
-const props = defineProps({ tab: Object, active: Boolean })
-const tab = props.tab
+const props = defineProps({ tab: Object as PropType<ErTabState>, active: Boolean })
+const tab = props.tab!
 
 const MAX_COLS = 40
 const DETAIL_ZOOM = 0.45
 
 // Real text widths (the fallback fonts in the stack differ in width).
-const measureCtx = document.createElement('canvas').getContext('2d')
-function measure(text, size = 12, weight = 400) {
+const measureCtx = document.createElement('canvas').getContext('2d')!
+function measure(text: string, size = 12, weight = 400) {
   measureCtx.font = `${weight} ${size}px ${FONT}`
   return measureCtx.measureText(text).width
 }
 
 const loading = ref(false)
-const error = ref(null)
-const model = ref({ tables: [], relations: [] })
+const error = ref<string | null>(null)
+const model = ref<ErModel>({ tables: [], relations: [] })
 const keysOnly = ref(false)
 const inferOn = ref(false)
-const selected = ref(null)
+const selected = ref<string | null>(null)
 const search = ref('')
-const pos = reactive({}) // table -> { x, y }
+const pos = reactive<Record<string, Point>>({}) // table -> { x, y }
 const view = reactive({ x: 40, y: 40, k: 1 })
-const svg = ref(null)
-let dragging = null
+const svg = ref<SVGSVGElement | null>(null)
+let dragging: Drag | null = null
 
 // --- model -----------------------------------------------------------------------
 
-const declared = computed(() => model.value.relations.map((r) => ({ ...r, inferred: false })))
+const declared = computed((): Relation[] => model.value.relations.map((r) => ({ ...r, inferred: false })))
 
 // Many schemas have no FK constraints; guess `<name>_id` -> table <name>/<name>s.
 const inferred = computed(() => {
   const byName = new Map(model.value.tables.map((t) => [t.name.toLowerCase(), t]))
   const have = new Set(declared.value.map((r) => `${r.from.table}.${r.from.columns.join()}`))
-  const out = []
+  const out: Relation[] = []
   for (const t of model.value.tables) {
     for (const c of t.columns) {
       const m = /^(.+?)_?id$/i.exec(c.name)
@@ -65,7 +81,7 @@ const inferred = computed(() => {
 const relations = computed(() => (inferOn.value ? [...declared.value, ...inferred.value] : declared.value))
 
 const fkCols = computed(() => {
-  const s = new Set()
+  const s = new Set<string>()
   for (const r of relations.value) for (const c of r.from.columns) s.add(`${r.from.table}.${c}`)
   return s
 })
@@ -100,18 +116,18 @@ function layout() {
 
   // union-find for connected components
   const parent = new Map(ns.map((n) => [n.name, n.name]))
-  const find = (x) => (parent.get(x) === x ? x : (parent.set(x, find(parent.get(x))), parent.get(x)))
+  const find = (x: string): string => (parent.get(x) === x ? x : (parent.set(x, find(parent.get(x)!)), parent.get(x)!))
   for (const r of rels) parent.set(find(r.from.table), find(r.to.table))
-  const groups = new Map()
+  const groups = new Map<string, Node[]>()
   for (const n of ns) {
     const root = find(n.name)
     if (!groups.has(root)) groups.set(root, [])
-    groups.get(root).push(n)
+    groups.get(root)!.push(n)
   }
 
   const el = svg.value
   const target = el && el.clientHeight ? el.clientWidth / el.clientHeight : 1.6
-  const blocks = []
+  const blocks: Block[] = []
   for (const members of groups.values()) {
     if (members.length === 1) {
       const n = members[0]
@@ -119,7 +135,7 @@ function layout() {
       continue
     }
     const names = new Set(members.map((n) => n.name))
-    let best = null
+    let best: (Block & { score: number }) | null = null
     for (const rankdir of ['LR', 'TB']) {
       const g = new dagre.graphlib.Graph({ multigraph: true })
       g.setGraph({ rankdir, nodesep: 36, ranksep: rankdir === 'LR' ? 110 : 80, marginx: 0, marginy: 0 })
@@ -127,13 +143,14 @@ function layout() {
       for (const n of members) g.setNode(n.name, { width: n.width, height: n.height })
       rels.forEach((r, i) => { if (names.has(r.from.table)) g.setEdge(r.to.table, r.from.table, {}, `e${i}`) })
       dagre.layout(g)
-      const { width: w, height: h } = g.graph()
+      // dagre fills in the graph's size once laid out.
+      const { width: w, height: h } = g.graph() as { width: number; height: number }
       const score = Math.abs(Math.log(w / h / target))
       if (!best || score < best.score) {
         best = { score, w, h, size: members.length, place: g.nodes().map((name) => { const p = g.node(name); return [name, p.x - p.width / 2, p.y - p.height / 2] }) }
       }
     }
-    blocks.push(best)
+    blocks.push(best!)
   }
 
   // Shelf packing: big groups first, rows about as wide as the target ratio asks.
@@ -171,8 +188,8 @@ function fit() {
   view.y = (h - (b.y2 - b.y1) * k) / 2 - b.y1 * k
 }
 
-function zoomBy(f, cx, cy) {
-  const el = svg.value
+function zoomBy(f: number, cx?: number, cy?: number) {
+  const el = svg.value!
   cx ??= el.clientWidth / 2
   cy ??= el.clientHeight / 2
   const k = Math.min(3, Math.max(0.03, view.k * f))
@@ -181,7 +198,7 @@ function zoomBy(f, cx, cy) {
   view.k = k
 }
 
-function center(name) {
+function center(name: string) {
   const n = nodeMap.value.get(name), p = pos[name], el = svg.value
   if (!n || !p || !el) return
   if (view.k < 0.6) view.k = 0.8
@@ -216,7 +233,7 @@ watch(() => props.active, (a) => { if (a && !model.value.tables.length && !loadi
 
 // --- edges ---------------------------------------------------------------------------
 
-function anchorY(n, col) {
+function anchorY(n: Node, col: string) {
   const i = n.cols.findIndex((c) => c.name === col)
   return i < 0 ? HEAD / 2 : HEAD + i * ROW + ROW / 2
 }
@@ -227,7 +244,7 @@ const edges = computed(() => relations.value.map((r, i) => {
   if (!a || !b || !pa || !pb) return null
   const sy = pa.y + anchorY(a, r.from.columns[0])
   const ty = pb.y + anchorY(b, r.to.columns[0])
-  let sx, tx, sd, td // d = direction leaving the box (+1 right, -1 left)
+  let sx: number, tx: number, sd: number, td: number // d = direction leaving the box (+1 right, -1 left)
   if (a === b) { sx = tx = pa.x + a.width; sd = td = 1 }
   else if (pa.x + a.width + 20 < pb.x) { sx = pa.x + a.width; tx = pb.x; sd = 1; td = -1 }
   else if (pb.x + b.width + 20 < pa.x) { sx = pa.x; tx = pb.x + b.width; sd = -1; td = 1 }
@@ -240,7 +257,7 @@ const edges = computed(() => relations.value.map((r, i) => {
   const foot = `M${s1},${sy} L${sx},${sy - 6} M${s1},${sy} L${sx},${sy + 6} M${s1},${sy - 6} V${sy + 6}`
   const bar = `M${tx + td * 5},${ty - 6} V${ty + 6} M${tx + td * 9},${ty - 6} V${ty + 6}`
   return { id: i, r, d, marks: foot + ' ' + bar }
-}).filter(Boolean))
+}).filter(Boolean) as Edge[])
 
 // --- highlighting --------------------------------------------------------------------
 
@@ -258,11 +275,11 @@ const matches = computed(() => {
   const q = search.value.trim().toLowerCase()
   return q ? nodes.value.filter((n) => n.name.toLowerCase().includes(q)).map((n) => n.name) : []
 })
-const nodeOpacity = (name) => (related.value && !related.value.has(name) ? 0.22 : search.value && !matches.value.includes(name) ? 0.35 : 1)
-const edgeHot = (e) => !!selected.value && (e.r.from.table === selected.value || e.r.to.table === selected.value)
-const edgeOpacity = (e) => (selected.value ? (edgeHot(e) ? 1 : 0.1) : search.value ? 0.25 : 0.9)
+const nodeOpacity = (name: string) => (related.value && !related.value.has(name) ? 0.22 : search.value && !matches.value.includes(name) ? 0.35 : 1)
+const edgeHot = (e: Edge) => !!selected.value && (e.r.from.table === selected.value || e.r.to.table === selected.value)
+const edgeOpacity = (e: Edge) => (selected.value ? (edgeHot(e) ? 1 : 0.1) : search.value ? 0.25 : 0.9)
 
-function onSearchKey(e) {
+function onSearchKey(e: KeyboardEvent) {
   if (e.key === 'Enter' && matches.value.length) {
     selected.value = matches.value[0]
     center(matches.value[0])
@@ -273,12 +290,12 @@ function onSearchKey(e) {
 
 // --- pointer interaction ------------------------------------------------------------
 
-function toWorld(e) {
-  const r = svg.value.getBoundingClientRect()
+function toWorld(e: MouseEvent) {
+  const r = svg.value!.getBoundingClientRect()
   return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k }
 }
 
-function onPointerDown(e, name = null) {
+function onPointerDown(e: PointerEvent, name: string | null = null) {
   if (e.button !== 0) return
   const w = toWorld(e)
   dragging = name
@@ -286,13 +303,13 @@ function onPointerDown(e, name = null) {
     : { kind: 'pan', sx: e.clientX - view.x, sy: e.clientY - view.y, moved: false, id: e.pointerId, x0: e.clientX, y0: e.clientY }
 }
 
-function onPointerMove(e) {
+function onPointerMove(e: PointerEvent) {
   if (!dragging) return
   if (!dragging.moved) {
     if (Math.abs(e.clientX - dragging.x0) + Math.abs(e.clientY - dragging.y0) < 4) return
     // Capture only once it is really a drag, so clicks / double clicks stay on the node.
     dragging.moved = true
-    svg.value.setPointerCapture(dragging.id)
+    svg.value!.setPointerCapture(dragging.id)
   }
   if (dragging.kind === 'pan') {
     view.x = e.clientX - dragging.sx
@@ -308,13 +325,13 @@ function onPointerUp() {
   dragging = null
 }
 
-function onWheel(e) {
+function onWheel(e: WheelEvent) {
   e.preventDefault()
-  const r = svg.value.getBoundingClientRect()
+  const r = svg.value!.getBoundingClientRect()
   zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top)
 }
 
-function openTable(n) {
+function openTable(n: Node) {
   const t = sess.tables.find((x) => x.name === n.name && (x.schema ?? null) === (n.schema ?? x.schema ?? null))
   openTableTab(sess, t || { name: n.name, schema: n.schema, type: n.type })
 }
@@ -325,16 +342,16 @@ function exportSvgText() {
   const b = bounds()
   const pad = 30
   const w = Math.ceil(b.x2 - b.x1 + pad * 2), h = Math.ceil(b.y2 - b.y1 + pad * 2)
-  const clone = svg.value.cloneNode(true)
+  const clone = svg.value!.cloneNode(true) as SVGSVGElement
   clone.querySelector('.bg-grid')?.remove()
-  clone.querySelector('.viewport').setAttribute('transform', `translate(${pad - b.x1},${pad - b.y1})`)
-  clone.setAttribute('width', w)
-  clone.setAttribute('height', h)
+  clone.querySelector('.viewport')!.setAttribute('transform', `translate(${pad - b.x1},${pad - b.y1})`)
+  clone.setAttribute('width', String(w))
+  clone.setAttribute('height', String(h))
   clone.setAttribute('viewBox', `0 0 ${w} ${h}`)
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
   clone.removeAttribute('class')
   const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-  bg.setAttribute('width', w); bg.setAttribute('height', h); bg.setAttribute('fill', C.bg)
+  bg.setAttribute('width', String(w)); bg.setAttribute('height', String(h)); bg.setAttribute('fill', C.bg)
   clone.insertBefore(bg, clone.firstChild)
   return { text: new XMLSerializer().serializeToString(clone), w, h }
 }
@@ -368,7 +385,7 @@ async function exportPng() {
   const canvas = document.createElement('canvas')
   canvas.width = Math.round(w * scale)
   canvas.height = Math.round(h * scale)
-  const ctx = canvas.getContext('2d')
+  const ctx = canvas.getContext('2d')!
   ctx.scale(scale, scale)
   ctx.drawImage(img, 0, 0)
   const b64 = canvas.toDataURL('image/png').split(',')[1]
@@ -435,8 +452,8 @@ watch([() => model.value.tables.length, relations, () => props.active, () => i18
           <g v-for="e in edges" :key="e.id" :opacity="edgeOpacity(e)">
             <title>{{ e.r.from.table }}.{{ e.r.from.columns.join(', ') }} → {{ e.r.to.table }}.{{ e.r.to.columns.join(', ') }}{{ e.r.inferred ? ` (${t('inferida')})` : ` (${e.r.name})` }}</title>
             <path :d="e.d" fill="none" :stroke="edgeHot(e) ? C.edgeHi : C.edge" :stroke-width="edgeHot(e) ? 1.8 : 1.2"
-                  :vector-effect="detail ? null : 'non-scaling-stroke'"
-                  :stroke-dasharray="e.r.inferred ? '5 4' : null" />
+                  :vector-effect="detail ? undefined : 'non-scaling-stroke'"
+                  :stroke-dasharray="e.r.inferred ? '5 4' : undefined" />
             <path :d="e.marks" fill="none" :stroke="edgeHot(e) ? C.edgeHi : C.edge" :stroke-width="1.3" />
           </g>
 

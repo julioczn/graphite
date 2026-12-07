@@ -1,9 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import Icon from './Icon.vue'
 import { t } from '../lib/i18n'
 
 defineProps({ title: String, subtitle: String, width: { type: String, default: '520px' } })
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 </script>
 
 <template>

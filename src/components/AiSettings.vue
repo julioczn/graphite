@@ -1,8 +1,9 @@
-<script setup>
+<script setup lang="ts">
 // AI settings: the built-in assistant's provider, the MCP server for external
 // agents (with ready-to-paste client configs) and the activity log.
 import { ref, reactive, computed, watch } from 'vue'
 import { ai, updateAi, copyText } from '../lib/ai'
+import type { AiSettings as AiSettingsState } from '../lib/ai'
 import { bridge } from '../lib/api'
 import { t, fmtTime } from '../lib/i18n'
 import Modal from './Modal.vue'
@@ -22,15 +23,15 @@ const PRESETS = [
   { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', model: '' },
 ]
 
-const a = computed(() => ai.settings?.assistant || {})
+const a = computed(() => ai.settings?.assistant || ({} as Partial<AiSettingsState['assistant']>))
 // Same rule as the main process (electron/ai/hub.cjs keyId): one key per destination.
-function keyIdOf(provider, baseUrl) {
+function keyIdOf(provider: string, baseUrl: string) {
   if (provider === 'anthropic') return 'anthropic'
   try { return 'openai:' + new URL(baseUrl).origin } catch { return 'openai:' + (baseUrl || '') }
 }
 const hasKey = computed(() => (a.value.keyIds || []).includes(keyIdOf(form.provider, form.baseUrl.trim())))
 const form = reactive({ provider: 'anthropic', model: '', baseUrl: '', apiKey: '' })
-const msg = ref(null) // { kind, text }
+const msg = ref<{ kind: 'ok' | 'error'; text: string } | null>(null)
 const busy = ref('')
 
 function loadForm() {
@@ -38,7 +39,7 @@ function loadForm() {
 }
 watch(() => ai.settings, loadForm, { immediate: true })
 
-function setProvider(p) {
+function setProvider(p: string) {
   if (form.provider === p) return
   form.provider = p
   form.model = p === 'anthropic' ? 'claude-opus-5-5' : ''
@@ -46,26 +47,28 @@ function setProvider(p) {
   msg.value = null
 }
 
-function preset(p) {
+function preset(p: (typeof PRESETS)[number]) {
   form.baseUrl = p.url
   msg.value = null
 }
 
 // Model dropdown: listed live by the main process (Anthropic Models API with
 // the saved or typed key; GET /models on OpenAI-compatible servers).
+interface ModelInfo { id: string; name?: string; created?: string }
+interface ModelList { models: ModelInfo[]; source: string; error?: string }
 const CUSTOM = '__custom__'
-const models = reactive({ list: [], source: '', error: '', loading: false })
+const models = reactive({ list: [] as ModelInfo[], source: '', error: '', loading: false })
 const customModel = ref(false)
 let modelsSeq = 0
-let modelsTimer = null
-const clean = (m) => m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+let modelsTimer: ReturnType<typeof setTimeout> | undefined
+const clean = (m: string) => m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 async function loadModels() {
   clearTimeout(modelsTimer)
   const seq = ++modelsSeq
   models.loading = true
   try {
-    const r = await bridge.ai.models({ provider: form.provider, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey.trim() })
+    const r: ModelList = await bridge.ai.models({ provider: form.provider, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey.trim() })
     if (seq === modelsSeq) Object.assign(models, { list: r.models, source: r.source, error: r.error || '' })
   } catch (e) {
     if (seq === modelsSeq) Object.assign(models, { list: [], source: 'none', error: clean(e.message) })
@@ -85,9 +88,9 @@ const modelOptions = computed(() => {
   return opts
 })
 const selectValue = computed(() => (customModel.value ? CUSTOM : form.model.trim()))
-function pickModel(e) {
-  if (e.target.value === CUSTOM) customModel.value = true
-  else { customModel.value = false; form.model = e.target.value }
+function pickModel(e: Event) {
+  if ((e.target as HTMLSelectElement).value === CUSTOM) customModel.value = true
+  else { customModel.value = false; form.model = (e.target as HTMLSelectElement).value }
 }
 watch(() => form.provider, () => { customModel.value = false })
 const modelsHint = computed(() => {
@@ -102,11 +105,11 @@ const modelsHint = computed(() => {
   return models.list.length ? t('{n} modelo encontrado no servidor.|{n} modelos encontrados no servidor.', { n: models.list.length }) : t('O servidor não listou modelos; digite o ID em "Outro ID…".')
 })
 
-async function save({ test = false } = {}) {
+async function save({ test = false }: { test?: boolean } = {}) {
   busy.value = test ? 'test' : 'save'
   msg.value = null
   try {
-    const patch = { provider: form.provider, model: form.model.trim(), baseUrl: form.baseUrl.trim() }
+    const patch: { provider: string; model: string; baseUrl: string; apiKey?: string } = { provider: form.provider, model: form.model.trim(), baseUrl: form.baseUrl.trim() }
     if (form.apiKey) patch.apiKey = form.apiKey.trim()
     await updateAi({ assistant: patch })
     form.apiKey = ''
@@ -127,8 +130,8 @@ async function removeKey() {
 }
 
 // --- MCP ------------------------------------------------------------------------
-const m = computed(() => ai.settings?.mcp || {})
-const port = ref(7329)
+const m = computed(() => ai.settings?.mcp || ({} as Partial<AiSettingsState['mcp']>))
+const port = ref<number | string>(7329) // v-model on a text input: a string once edited
 const showToken = ref(false)
 const client = ref('claude-code')
 watch(() => m.value.port, (p) => { if (p) port.value = p }, { immediate: true })
@@ -171,7 +174,7 @@ async function regenerate() {
 }
 
 // --- activity ---------------------------------------------------------------------
-function statusLabel(s) {
+function statusLabel(s: string) {
   switch (s) {
     case 'running': return t('rodando')
     case 'ok': return 'ok'
@@ -269,7 +272,7 @@ function statusLabel(s) {
           <div class="row">
             <input class="input mono" :type="showToken ? 'text' : 'password'" :value="m.token" readonly />
             <button class="btn sm" :title="showToken ? t('Ocultar') : t('Mostrar')" @click="showToken = !showToken"><Icon name="view" :size="12" /></button>
-            <button class="btn sm" :title="t('Copiar')" @click="copyText(m.token)"><Icon name="copy" :size="12" /></button>
+            <button class="btn sm" :title="t('Copiar')" @click="copyText(m.token!)"><Icon name="copy" :size="12" /></button>
             <button class="btn sm" :title="t('Gerar novo token')" @click="regenerate"><Icon name="refresh" :size="12" /></button>
           </div>
         </div>
@@ -280,7 +283,7 @@ function statusLabel(s) {
         <div class="seg small">
           <button v-for="c in clients" :key="c.id" :class="{ on: client === c.id }" @click="client = c.id">{{ c.label }}</button>
         </div>
-        <div class="hint">{{ clients.find((c) => c.id === client).where }}</div>
+        <div class="hint">{{ clients.find((c) => c.id === client)!.where }}</div>
         <div class="code">
           <pre>{{ snippet }}</pre>
           <button class="btn sm" @click="copyText(snippet)"><Icon name="copy" :size="12" /> {{ t('Copiar') }}</button>

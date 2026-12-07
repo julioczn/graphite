@@ -1,24 +1,36 @@
-<script setup>
+<script setup lang="ts">
 // Copy tables (or a query's result) from this connection to another open
 // one, possibly of another engine. Missing tables are created there.
 import { reactive, ref, computed, watch } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { startJob, toast, tableKey, useSession, store, sessionLabel } from '../lib/store'
+import type { Session, TableRef } from '../lib/store'
 import { t } from '../lib/i18n'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
+
 const props = defineProps({
-  tables: { type: Array, default: () => [] }, // preselected [{ name, schema }]
+  tables: { type: Array as PropType<TableRef[]>, default: () => [] }, // preselected [{ name, schema }]
   query: { type: String, default: '' }, // copy this query's result instead
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits<{ close: [] }>()
 const sess = useSession()
 
 const others = computed(() => store.sessions.filter((x) => x.key !== sess.key && x.connection.caps?.sql !== false))
 const all = sess.tables.filter((x) => x.type === 'table' || x.type === 'view')
-const key = (x) => `${x.schema ?? ''}.${x.name}`
-const form = reactive({
+const key = (x: TableRef) => `${x.schema ?? ''}.${x.name}`
+const form = reactive<{
+  target: Session['key'] | null
+  schema: string | null
+  selected: string[]
+  queryTable: string
+  mode: 'append' | 'truncate' | 'replace'
+  create: boolean
+  atomic: boolean
+  busy: boolean
+}>({
   target: others.value[0]?.key ?? null,
   schema: null,
   selected: props.tables.map(key),
@@ -29,7 +41,7 @@ const form = reactive({
   busy: false,
 })
 const filter = ref('')
-const schemas = ref([])
+const schemas = ref<string[]>([])
 const targetSess = computed(() => store.sessions.find((x) => x.key === form.target))
 const isQuery = computed(() => !!props.query)
 const chosen = computed(() => all.filter((x) => form.selected.includes(key(x))))
@@ -45,10 +57,10 @@ watch(() => form.target, async () => {
   form.schema = ts?.connection.schema ?? null
   schemas.value = []
   if (!ts || !ts.connection.caps?.schemas || ts.connection.dialect === 'sqlite') return
-  schemas.value = (await call('conn/listSchemas', { sId: ts.key }).catch(() => [])).filter((s) => !s.system).map((s) => s.name)
+  schemas.value = (await call('conn/listSchemas', { sId: ts.key }).catch(() => [])).filter((s: { system?: boolean }) => !s.system).map((s: { name: string }) => s.name)
 }, { immediate: true })
 
-function setAllShown(on) {
+function setAllShown(on: boolean) {
   const keys = new Set(shown.value.map(key))
   form.selected = on ? [...new Set([...form.selected, ...keys])] : form.selected.filter((k) => !keys.has(k))
 }
@@ -57,7 +69,7 @@ const canStart = computed(() => form.target && !form.busy && (isQuery.value ? fo
 
 async function start() {
   const replacing = form.mode === 'replace' && chosen.value.filter((x) => existing.value.has(x.name.toLowerCase()))
-  if (replacing?.length && !confirm(t('Apagar e recriar {n} tabela no destino?|Apagar e recriar {n} tabelas no destino?', { n: replacing.length }) + `\n\n${replacing.map((x) => x.name).join(', ')}`)) return
+  if (replacing && replacing.length && !confirm(t('Apagar e recriar {n} tabela no destino?|Apagar e recriar {n} tabelas no destino?', { n: replacing.length }) + `\n\n${replacing.map((x) => x.name).join(', ')}`)) return
   form.busy = true
   try {
     const items = isQuery.value

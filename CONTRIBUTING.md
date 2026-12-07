@@ -11,7 +11,7 @@ Thanks for your interest! Bug reports, ideas, translations and pull requests are
 
 ## Development setup
 
-Requires **Node.js 22+** and macOS or Linux.
+Requires **Node.js 22.18+** and macOS or Linux.
 
 ```bash
 git clone https://github.com/julioczn/graphite.git
@@ -20,7 +20,8 @@ npm install
 npm run dev
 ```
 
-`npm run dev` starts Vite with hot reload and Electron. Use a throwaway profile so you don't touch your real
+`npm run dev` compiles the main/utility code with `tsc --watch` and starts Vite with hot reload and Electron (restart
+it to pick up main-process changes). Use a throwaway profile so you don't touch your real
 connections: `GRAPHITE_PROFILE_DIR=/tmp/graphite-dev npm run dev`. The **Open demo** button gives you a SQLite
 database to play with.
 
@@ -29,11 +30,11 @@ on most Linux setups. Packaged builds run with the sandbox on.
 
 ## How the code is organized
 
-- `electron/main.cjs`: windows, native dialogs, secrets (`safeStorage`) and the AI features (`electron/ai/`).
-- `electron/utility.cjs`: a separate process that owns every database connection; the window talks to it directly
+- `electron/main.cts`: windows, native dialogs, secrets (`safeStorage`) and the AI features (`electron/ai/`).
+- `electron/utility.cts`: a separate process that owns every database connection; the window talks to it directly
   over a `MessagePort` (`window.graphite.call('<area>/<action>', args)`).
-- `electron/drivers/`: one file per database. New dialect features usually need a change in all three.
-- `src/`: the Vue 3 renderer. It is sandboxed: no Node.js, only what `electron/preload.cjs` exposes.
+- `electron/drivers/`: one file per database, each a class implementing `Driver` from `drivers/types.cts`. New dialect features usually need a change in all three.
+- `src/`: the Vue 3 renderer. It is sandboxed: no Node.js, only what `electron/preload.cts` exposes (typed in `shared/bridge.mts`).
 - `shared/`: code used by both sides (SQL statement splitting, translations).
 
 ## Guidelines
@@ -46,14 +47,18 @@ on most Linux setups. Packaged builds run with the sandbox on.
   entries in `shared/locales/`. Run `npm run i18n:check` (also with `--suspects` to find untranslated text).
 - Anything that lets AI agents touch a database must keep the guarantees described in the README: reads enforced
   read-only by the database, writes only after the user approves them.
-- Before opening a PR, run `npm run build` and `npm run i18n:check`, and try the app (`npm start`).
+- The code is strict TypeScript: no `@ts-ignore`, and `any` only where data is genuinely dynamic (database rows, foreign
+  config files). In `electron/` and `shared/`, import relative files by their source name (`./x.cts`, `../shared/i18n.mts`);
+  a lazy `require()` names the emitted file (`require('./x.cjs') as typeof import('./x.cts')`). Syntax must be erasable
+  (no enums, namespaces or parameter properties), since scripts and `shared/` also run on Node's type stripping.
+- Before opening a PR, run `npm run typecheck`, `npm run build` and `npm run i18n:check`, and try the app (`npm start`).
 - Add a line to the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
 
 ## Translations
 
-Native speakers are very welcome to review `shared/locales/en.mjs` and `shared/locales/es.mjs`, or to add a new
-language: copy `en.mjs`, translate the values (keep `{placeholders}` and the `one|other` plural form), and register it
-in `shared/i18n.mjs`.
+Native speakers are very welcome to review `shared/locales/en.mts` and `shared/locales/es.mts`, or to add a new
+language: copy `en.mts`, translate the values (keep `{placeholders}` and the `one|other` plural form), and register it
+in `shared/i18n.mts`.
 
 ## Releases
 

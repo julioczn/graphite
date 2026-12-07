@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { onMounted, onBeforeUnmount } from 'vue'
 import { store, toast, dropAllSessions } from './lib/store'
 import { bridge } from './lib/api'
@@ -16,16 +16,17 @@ import SnippetsDialog from './components/SnippetsDialog.vue'
 import ImportToolsDialog from './components/ImportToolsDialog.vue'
 import ShortcutsDialog from './components/ShortcutsDialog.vue'
 import { workspaces, initWorkspaces } from './lib/workspaces'
+import type { Unsubscribe } from '../shared/bridge.mts'
 
 // Mod+Shift+/ ("Mod+?") lists every shortcut. Mod+/ alone comments lines in the editor.
-function onKey(e) {
+function onKey(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === '?' || e.key === '/' || e.code === 'Slash')) {
     e.preventDefault()
     store.shortcuts = !store.shortcuts
   }
 }
 
-let off
+let off: Unsubscribe | undefined
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   initAi().catch((e) => console.error('AI init', e))

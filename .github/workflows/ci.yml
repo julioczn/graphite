@@ -18,9 +18,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Build renderer
+      - name: Build
         run: npm run build
       - name: Check translations
         run: npm run i18n:check
-      - name: Syntax-check main and utility process code
-        run: find electron shared -name '*.cjs' -o -name '*.mjs' | xargs -n1 node --check
+      - name: Type-check
+        run: npm run typecheck
+      - name: Website script is up to date
+        run: npm run build:site && git diff --exit-code docs/site.js

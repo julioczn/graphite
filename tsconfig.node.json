@@ -1,0 +1,16 @@
+{
+  // Main process, utility process, preload and the code they share with the
+  // renderer. Compiled file by file to out/ (.cts → .cjs, .mts → .mjs).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true,
+    "lib": ["es2023"],
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": "out",
+    "sourceMap": false
+  },
+  "include": ["electron/**/*", "shared/**/*"]
+}

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // GitHub sync status of the active workspace, shown under the workspace picker
 // ("card") and in the status bar while connected ("bar"). Hidden when the
 // workspace isn't linked to a repository. Clicking opens the GitHub dialog.
@@ -10,14 +10,14 @@ import { workspaces, activeWorkspace, syncNow } from '../lib/workspaces'
 const props = defineProps({ variant: { type: String, default: 'card' } })
 
 const now = ref(Date.now())
-let timer
+let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => (timer = setInterval(() => (now.value = Date.now()), 30_000)))
 onBeforeUnmount(() => clearInterval(timer))
 
 const w = computed(() => activeWorkspace())
 const r = computed(() => w.value?.remote || null)
 
-function ago(iso) {
+function ago(iso: string) {
   const s = Math.max(0, (now.value - new Date(iso).getTime()) / 1000)
   if (s < 60) return t('agora')
   const rtf = new Intl.RelativeTimeFormat(intl(), { numeric: 'auto', style: 'short' })
@@ -41,12 +41,12 @@ const label = computed(() => ({
   error: t('Falha ao sincronizar'),
   ok: t('Sincronizado {ago}', { ago: r.value?.lastSyncAt ? ago(r.value.lastSyncAt) : '' }),
   never: t('Ainda não sincronizado'),
-})[state.value])
+})[state.value!])
 
 const where = computed(() => (r.value ? `${r.value.repo}${r.value.dir ? '/' + r.value.dir : ''}` : ''))
 const title = computed(() => {
   const lines = [t('GitHub: {repo}', { repo: where.value })]
-  if (state.value === 'error') lines.push(r.value.lastError)
+  if (state.value === 'error') lines.push(r.value!.lastError!)
   if (state.value === 'signedOut') lines.push(t('Entre de novo para voltar a sincronizar.'))
   if (r.value?.auto === false) lines.push(t('Sincronização automática desligada'))
   lines.push(t('Clique para ver os detalhes'))

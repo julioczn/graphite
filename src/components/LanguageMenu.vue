@@ -1,19 +1,20 @@
-<script setup>
+<script setup lang="ts">
 // Interface language picker: "System" (follows the OS) or a fixed language.
 // `compact` renders an icon-only button (workspace rail).
 import { ref } from 'vue'
 import Icon from './Icon.vue'
-import ContextMenu from './ContextMenu.vue'
+import ContextMenu, { type Menu } from './ContextMenu.vue'
 import { i18n, t, LOCALES, setLanguage } from '../lib/i18n'
 import { toast } from '../lib/store'
 
 defineProps({ compact: Boolean })
-const menu = ref(null)
+type Pref = Parameters<typeof setLanguage>[0]
+const menu = ref<Menu | null>(null)
 
-function open(e) {
-  const r = e.currentTarget.getBoundingClientRect()
-  const pick = (pref) => () => setLanguage(pref).catch((err) => toast(err.message, 'error'))
-  const mark = (pref) => (i18n.pref === pref ? 'check' : undefined)
+function open(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const pick = (pref: Pref) => () => setLanguage(pref).catch((err) => toast(err.message, 'error'))
+  const mark = (pref: Pref) => (i18n.pref === pref ? 'check' : undefined)
   menu.value = {
     x: r.right + 4,
     y: r.top,

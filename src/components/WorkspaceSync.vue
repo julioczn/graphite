@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // GitHub sync for the active workspace: sign in (GitHub App device flow or a
 // personal token), pick a private repository and folder, sync.
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
@@ -7,10 +7,11 @@ import Icon from './Icon.vue'
 import { t } from '../lib/i18n'
 import { toast } from '../lib/store'
 import { workspaces, activeWorkspace, loadWorkspaces, setActive, syncNow, github, openRemote, cleanError } from '../lib/workspaces'
+import type { RemoteWorkspace } from '../lib/workspaces'
 
 const w = computed(() => activeWorkspace())
 const gh = computed(() => workspaces.github)
-const repos = ref(null)
+const repos = ref<{ fullName: string }[] | null>(null)
 const loadingRepos = ref(false)
 const repo = ref('')
 const dir = ref('')
@@ -19,11 +20,11 @@ const showToken = ref(false)
 const busy = ref('')
 const error = ref('')
 
-const slug = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50)
+const slug = (s: string | null | undefined) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50)
 const NEW_REPO = 'https://github.com/new?name=graphite-workspaces&visibility=private&description=Graphite%20workspaces'
 const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new'
 
-async function run(kind, fn) {
+async function run<T>(kind: string, fn: () => Promise<T>): Promise<T | undefined> {
   busy.value = kind
   error.value = ''
   try {
@@ -42,15 +43,15 @@ async function loadRepos({ quiet = false } = {}) {
     // coming back from the browser: refresh without flashing errors
     try {
       repos.value = await github.repos()
-      if (!repos.value.some((r) => r.fullName === repo.value)) repo.value = (repos.value.find((r) => /graphite/i.test(r.fullName)) || repos.value[0])?.fullName || ''
-      if (repos.value.length) error.value = ''
+      if (!repos.value!.some((r) => r.fullName === repo.value)) repo.value = (repos.value!.find((r) => /graphite/i.test(r.fullName)) || repos.value![0])?.fullName || ''
+      if (repos.value!.length) error.value = ''
     } catch {}
     loadingRepos.value = false
     return
   }
   await run('repos', async () => {
     repos.value = await github.repos()
-    if (!repo.value && repos.value.length) repo.value = (repos.value.find((r) => /graphite/i.test(r.fullName)) || repos.value[0]).fullName
+    if (!repo.value && repos.value!.length) repo.value = (repos.value!.find((r) => /graphite/i.test(r.fullName)) || repos.value![0]).fullName
   })
   loadingRepos.value = false
 }
@@ -76,7 +77,7 @@ const unlink = () => run('unlink', async () => {
 
 // Workspaces already in the repository (from another machine): open one here
 // instead of linking this one.
-const inRepo = ref([])
+const inRepo = ref<RemoteWorkspace[]>([])
 const scanning = ref(false)
 let scanFor = ''
 async function scanRepo() {
@@ -95,7 +96,7 @@ async function scanRepo() {
 }
 const others = computed(() => inRepo.value.filter((r) => r.localId !== w.value?.id))
 const dirTaken = computed(() => !w.value?.remote && inRepo.value.find((r) => r.dir === (dir.value.trim() || slug(w.value?.name))))
-const openHere = (r) => run('open:' + r.dir, async () => {
+const openHere = (r: RemoteWorkspace) => run('open:' + r.dir, async () => {
   if (r.localId) setActive(r.localId)
   else await openRemote(r)
   workspaces.dialog = null
@@ -103,15 +104,15 @@ const openHere = (r) => run('open:' + r.dir, async () => {
 watch(() => [repo.value, w.value?.remote?.repo, gh.value.login], scanRepo)
 
 const sync = () => run('sync', () => syncNow(w.value.id))
-const setAuto = (on) => github.setAuto(w.value.id, on).then(loadWorkspaces)
+const setAuto = (on: boolean) => github.setAuto(w.value.id, on).then(loadWorkspaces)
 const logout = () => run('logout', github.logout)
-const copyCode = () => navigator.clipboard.writeText(gh.value.pending.userCode).then(() => toast(t('Código copiado'), 'success'))
+const copyCode = () => navigator.clipboard.writeText(gh.value.pending!.userCode).then(() => toast(t('Código copiado'), 'success'))
 
 // The app only sees repositories it is installed on. The user installs it in
 // the browser, so refresh the list when the window gets focus back.
 const noAccess = computed(() => gh.value.method === 'app' && repos.value && !repos.value.length)
 const onFocus = () => loadRepos({ quiet: true })
-const install = () => github.open(gh.value.installUrl)
+const install = () => github.open(gh.value.installUrl!)
 watch(() => gh.value.login, () => loadRepos())
 onMounted(() => {
   loadRepos()
@@ -175,7 +176,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', onFocus))
             <template v-if="w.remote.lastError">{{ t('Erro na última sincronização: {error}', { error: w.remote.lastError }) }}</template>
             <template v-else-if="w.remote.lastSyncAt">{{ t('Última sincronização: {time}', { time: new Date(w.remote.lastSyncAt).toLocaleString() }) }}</template>
           </div>
-          <label class="check small"><input type="checkbox" :checked="w.remote.auto !== false" @change="setAuto($event.target.checked)" /> {{ t('Sincronizar sozinho (ao abrir o app, a cada 10 minutos e logo depois de mudanças)') }}</label>
+          <label class="check small"><input type="checkbox" :checked="w.remote.auto !== false" @change="setAuto(($event.target as HTMLInputElement).checked)" /> {{ t('Sincronizar sozinho (ao abrir o app, a cada 10 minutos e logo depois de mudanças)') }}</label>
         </div>
       </template>
       <template v-else-if="gh.login && noAccess">

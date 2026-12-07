@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import { call } from '../lib/api'
 import { newQueryTab, store, useSession } from '../lib/store'
@@ -9,23 +9,29 @@ import { workspaces, activeId, touched } from '../lib/workspaces'
 
 const sess = useSession()
 
-const items = ref([])
+interface SavedQuery {
+  id: number
+  title: string
+  sql: string
+}
+
+const items = ref<SavedQuery[]>([])
 
 async function load() {
   items.value = await call('app/savedQueries', { workspaceId: activeId() })
 }
 
-function open(q) {
-  const existing = sess.tabs.find((t) => t.savedId === q.id)
+function open(q: SavedQuery) {
+  const existing = sess.tabs.find((t) => 'savedId' in t && t.savedId === q.id)
   if (existing) sess.activeTabId = existing.id
   else newQueryTab(sess, q.sql, q.title, q.id)
 }
 
-async function remove(q) {
+async function remove(q: SavedQuery) {
   if (!confirm(t('Excluir a consulta "{title}"?', { title: q.title }))) return
   await call('app/deleteQuery', { id: q.id })
   touched()
-  for (const tab of sess.tabs) if (tab.savedId === q.id) tab.savedId = null
+  for (const tab of sess.tabs) if ('savedId' in tab && tab.savedId === q.id) tab.savedId = null
   load()
 }
 

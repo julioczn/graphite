@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // The active workspace's own snippets: a trigger typed in the editor (or
 // picked from the Snippets menu) expands into the body.
 import { ref, computed, nextTick } from 'vue'
@@ -7,17 +7,21 @@ import Icon from './Icon.vue'
 import { t } from '../lib/i18n'
 import { toast } from '../lib/store'
 import { workspaces, activeWorkspace, saveSnippets, cleanError } from '../lib/workspaces'
+import type { Snippet } from '../lib/workspaces'
+
+// Saved snippets carry the id and title this dialog gave them.
+type SnippetDraft = Snippet & { id: string; title: string }
 
 const uid = () => crypto.randomUUID()
-const items = ref((activeWorkspace()?.snippets || []).map((s) => ({ ...s })))
-const list = ref(null)
+const items = ref<SnippetDraft[]>((activeWorkspace()?.snippets || []).map((s) => ({ ...s }) as SnippetDraft))
+const list = ref<HTMLElement | null>(null)
 if (workspaces.snippetDraft != null) {
   items.value.push({ id: uid(), trigger: '', title: '', body: workspaces.snippetDraft })
   workspaces.snippetDraft = null
 }
 
 const problems = computed(() => {
-  const seen = new Set()
+  const seen = new Set<string>()
   return items.value.map((s) => {
     const trig = s.trigger.trim()
     if (!trig) return t('Informe o atalho')
@@ -33,9 +37,9 @@ const valid = computed(() => problems.value.every((p) => !p))
 async function add() {
   items.value.push({ id: uid(), trigger: '', title: '', body: '' })
   await nextTick()
-  list.value?.querySelector('.item:last-child input')?.focus()
+  list.value?.querySelector<HTMLInputElement>('.item:last-child input')?.focus()
 }
-const remove = (i) => items.value.splice(i, 1)
+const remove = (i: number) => items.value.splice(i, 1)
 
 async function save() {
   try {

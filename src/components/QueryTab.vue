@@ -1,7 +1,7 @@
-<script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+<script setup lang="ts">
+import { ref, computed, watch, nextTick, onMounted, type PropType } from 'vue'
 import { call } from '../lib/api'
-import { store, toast, refreshEntities, tableKey, caps, useSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
+import { store, toast, refreshEntities, tableKey, caps, useSession, isFocused, setRowLimit, ROW_LIMITS, type QueryTab as QueryTabState, type TxState } from '../lib/store'
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'
@@ -11,24 +11,68 @@ import ResultGrid from './ResultGrid.vue'
 import TxControls from './TxControls.vue'
 import SnippetPicker from './SnippetPicker.vue'
 import { ai, ask } from '../lib/ai'
-import PlanView from './PlanView.vue'
+import PlanView, { type Plan } from './PlanView.vue'
 import ChartView from './ChartView.vue'
 import LocalHistoryDialog from './LocalHistoryDialog.vue'
-import ContextMenu from './ContextMenu.vue'
+import ContextMenu, { type Menu } from './ContextMenu.vue'
 import { unsafeWrites } from '../lib/sqlTools'
 import { editorPrefs } from '../lib/editorPrefs'
 import { activeId, touched } from '../lib/workspaces'
 
-const props = defineProps({ tab: Object, active: Boolean })
-const tab = props.tab
+// query/run's results (electron/utility.cts). The renderer adds the staged
+// edits / deletes to row results.
+interface EditTable { table: string; schema: string | null; pk: { column: string; index: number }[] }
+interface EditInfo { tables: EditTable[]; columns: ({ table: number; column: string } | null)[] }
+interface RowsResult {
+  kind: 'rows'
+  sql: string
+  command: string
+  fields: string[]
+  rows: unknown[][]
+  rowCount: number
+  truncated: boolean
+  durationMs: number
+  edit: EditInfo | null
+  edits: Record<string, unknown> // 'r:c' -> value
+  deleted: Record<number, boolean> // r -> true
+  affected?: undefined
+  message?: undefined
+}
+interface AffectedResult {
+  kind: 'affected'
+  sql: string
+  command: string
+  affected: number
+  durationMs: number
+  rowCount?: undefined
+  truncated?: undefined
+  message?: undefined
+}
+interface ErrorResult {
+  kind: 'error'
+  sql: string
+  message: string
+  durationMs: number
+  command?: undefined
+  rowCount?: undefined
+  affected?: undefined
+  truncated?: undefined
+}
+type QueryResult = RowsResult | AffectedResult | ErrorResult
+type Change =
+  | { kind: 'delete'; table: string; schema: string | null; pk: Record<string, unknown> }
+  | { kind: 'update'; table: string; schema: string | null; pk: Record<string, unknown>; column: string; value: unknown }
+
+const props = defineProps({ tab: Object as PropType<QueryTabState>, active: Boolean })
+const tab = props.tab!
 const sess = useSession()
 
 // --- snippets ------------------------------------------------------------------
-const snippetAnchor = ref(null) // DOMRect of the toolbar button while the picker is open
-function toggleSnippets(e) {
-  snippetAnchor.value = snippetAnchor.value ? null : e.currentTarget.getBoundingClientRect()
+const snippetAnchor = ref<DOMRect | null>(null) // DOMRect of the toolbar button while the picker is open
+function toggleSnippets(e: MouseEvent) {
+  snippetAnchor.value = snippetAnchor.value ? null : (e.currentTarget as HTMLElement).getBoundingClientRect()
 }
-function insertSnippet(s) {
+function insertSnippet(s: { body: string }) {
   snippetAnchor.value = null
   editor.value?.insertSnippet(s.body)
 }
@@ -39,7 +83,7 @@ watch(() => ai.insert, (ins) => {
   editor.value?.insertText(ins.sql)
 })
 
-function fixWithAi(r) {
+function fixWithAi(r: ErrorResult) {
   ask(t('Esta consulta deu erro. Explique a causa e mostre a versão corrigida.'), { sql: r.sql, error: r.message })
 }
 
@@ -52,27 +96,27 @@ onMounted(() => {
   nextTick(() => editor.value?.insertSnippet(body))
 })
 
-const editor = ref(null)
-const results = ref([])
-const plan = ref(null) // query plan on screen instead of the results
+const editor = ref<InstanceType<typeof SqlEditor> | null>(null)
+const results = ref<QueryResult[]>([])
+const plan = ref<Plan | null>(null) // query plan on screen instead of the results
 const explaining = ref(false)
-const view = ref('grid') // 'grid' | 'chart' for row results
-const menu = ref(null)
+const view = ref<'grid' | 'chart'>('grid') // 'grid' | 'chart' for row results
+const menu = ref<Menu | null>(null)
 const historyOpen = ref(false)
 
 // --- local history -------------------------------------------------------------
 // Versions of the SQL kept on this machine, under the saved query or the tab.
 const historyKey = () => (tab.savedId ? `saved:${tab.savedId}` : `tab:${tab.uid}`)
-function snapshot(reason) {
+function snapshot(reason: string) {
   if (!tab.uid && !tab.savedId) return
   call('app/addLocalHistory', { key: historyKey(), title: tab.title, sql: tab.sql, reason }).catch(() => {})
 }
-let editTimer = null
+let editTimer: number | null = null
 watch(() => tab.sql, () => {
-  clearTimeout(editTimer)
+  clearTimeout(editTimer!)
   editTimer = setTimeout(() => snapshot('edit'), 8000)
 })
-function restoreVersion(sql) {
+function restoreVersion(sql: string) {
   snapshot('restore')
   historyOpen.value = false
   editor.value?.replaceAll(sql)
@@ -82,7 +126,7 @@ function restoreVersion(sql) {
 const canExplain = computed(() => caps(sess).sql !== false && sess.connection.dialect !== 'redis')
 async function explain(analyze = false) {
   if (!canExplain.value || explaining.value || running.value) return
-  const sql = editor.value.textForRun() === tab.sql ? editor.value.currentStatement() : editor.value.textForRun()
+  const sql = editor.value!.textForRun() === tab.sql ? editor.value!.currentStatement() : editor.value!.textForRun()
   if (!sql.trim()) return
   if (analyze && unsafeWrites(sql, sess.connection.dialect).length && !confirm(t('EXPLAIN ANALYZE executa a instrução (e desfaz depois). Continuar?'))) return
   explaining.value = true
@@ -98,8 +142,8 @@ function format() {
   const r = editor.value?.format()
   if (r?.failed) toast(t('{n} instrução ficou como estava (o formatador não entendeu)|{n} instruções ficaram como estavam (o formatador não entendeu)', { n: r.failed }), 'info', 5000)
 }
-function openMenu(e) {
-  const r = e.currentTarget.getBoundingClientRect()
+function openMenu(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
   menu.value = {
     x: r.left, y: r.bottom + 4,
     items: [
@@ -117,14 +161,14 @@ function openMenu(e) {
 }
 const current = ref(0)
 const running = ref(false)
-const ranAt = ref(null)
+const ranAt = ref<Date | null>(null)
 const split = ref(45) // editor height %
-const body = ref(null)
-const saveDialog = ref(null) // { title }
-const titleInput = ref(null)
+const body = ref<HTMLDivElement | null>(null)
+const saveDialog = ref<{ title: string } | null>(null) // { title }
+const titleInput = ref<HTMLInputElement | null>(null)
 let savedSql = tab.sql
 
-const result = computed(() => results.value[current.value])
+const result = computed((): QueryResult | undefined => results.value[current.value])
 const DDL = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE'])
 const READS = new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN', 'DESCRIBE', 'DESC', 'PRAGMA'])
 let lastSql = '' // what produced `results`
@@ -143,7 +187,7 @@ const colEditable = computed(() => edit.value?.columns.map(Boolean) ?? null)
 const pkFields = computed(() => {
   if (!edit.value) return []
   const idx = new Set(edit.value.tables.flatMap((t) => t.pk.map((k) => k.index)))
-  return result.value.fields.filter((_, i) => idx.has(i))
+  return (result.value as RowsResult).fields.filter((_, i) => idx.has(i))
 })
 const canDelete = computed(() => edit.value?.tables.length === 1)
 const pendingCount = computed(() => {
@@ -156,21 +200,21 @@ const editTargets = computed(() => {
   return edit.value.tables.map((t) => tableKey({ name: t.table, schema: t.schema }, sess)).join(', ')
 })
 
-function pkOf(r, t) {
-  const row = result.value.rows[r]
+function pkOf(r: number, t: EditTable) {
+  const row = (result.value as RowsResult).rows[r]
   return Object.fromEntries(t.pk.map((k) => [k.column, row[k.index]]))
 }
 
 // A row from an outer join may have no key for one of the tables.
-function canEdit(r, c) {
+function canEdit(r: number, c: number) {
   const col = edit.value?.columns[c]
   if (!col) return false
-  const row = result.value.rows[r]
-  return edit.value.tables[col.table].pk.every((k) => row[k.index] !== null)
+  const row = (result.value as RowsResult).rows[r]
+  return edit.value!.tables[col.table].pk.every((k) => row[k.index] !== null)
 }
 
-function onEdit(r, c, value) {
-  const res = result.value
+function onEdit(r: number, c: number, value: unknown) {
+  const res = result.value as RowsResult
   const k = `${r}:${c}`
   const next = { ...res.edits }
   const orig = res.rows[r][c]
@@ -179,9 +223,9 @@ function onEdit(r, c, value) {
   res.edits = next
 }
 
-function onToggleDelete(r) {
-  if (!canEdit(r, edit.value.tables[0].pk[0].index)) return
-  const res = result.value
+function onToggleDelete(r: number) {
+  if (!canEdit(r, edit.value!.tables[0].pk[0].index)) return
+  const res = result.value as RowsResult
   const next = { ...res.deleted }
   if (next[r]) delete next[r]
   else next[r] = true
@@ -189,8 +233,8 @@ function onToggleDelete(r) {
 }
 
 function discard() {
-  result.value.edits = {}
-  result.value.deleted = {}
+  ;(result.value as RowsResult).edits = {}
+  ;(result.value as RowsResult).deleted = {}
 }
 
 function guardPending() {
@@ -198,35 +242,35 @@ function guardPending() {
 }
 
 async function apply() {
-  const res = result.value
-  const info = res.edit
-  const changes = []
+  const res = result.value as RowsResult
+  const info = res.edit!
+  const changes: Change[] = []
   for (const r of Object.keys(res.deleted).map(Number)) {
     const t = info.tables[0]
     changes.push({ kind: 'delete', table: t.table, schema: t.schema, pk: pkOf(r, t) })
   }
-  const updates = []
+  const updates: { isKey: boolean; change: Change }[] = []
   for (const [k, value] of Object.entries(res.edits)) {
     const [r, c] = k.split(':').map(Number)
     if (res.deleted[r]) continue
-    const col = info.columns[c]
+    const col = info.columns[c]!
     const t = info.tables[col.table]
     const isKey = t.pk.some((p) => p.column === col.column)
     updates.push({ isKey, change: { kind: 'update', table: t.table, schema: t.schema, pk: pkOf(r, t), column: col.column, value } })
   }
   // Key columns last, so the other updates of a row still find it by its old key.
-  updates.sort((a, b) => a.isKey - b.isKey)
+  updates.sort((a, b) => Number(a.isKey) - Number(b.isKey))
   changes.push(...updates.map((u) => u.change))
 
   applying.value = true
   try {
-    const { affected, tx } = await call('query/apply', { sId: sess.key, changes })
+    const { affected, tx } = await call<{ affected: number; tx: TxState }>('query/apply', { sId: sess.key, changes })
     sess.tx = tx
     // Reflect the write in the grid instead of re-running the script.
     for (const [k, value] of Object.entries(res.edits)) {
       const [r, c] = k.split(':').map(Number)
       if (res.deleted[r]) continue
-      const src = info.columns[c]
+      const src = info.columns[c]!
       info.columns.forEach((o, i) => { if (o && o.table === src.table && o.column === src.column) res.rows[r][i] = value })
     }
     const gone = Object.keys(res.deleted).map(Number).sort((a, b) => b - a)
@@ -250,7 +294,7 @@ watch(() => props.active, (a) => a && nextTick(() => editor.value?.focus()), { i
 function updateStatus() {
   const r = result.value
   if (!r) return (tab.status = null)
-  const parts = []
+  const parts: string[] = []
   if (results.value.length > 1) parts.push(t('Resultado {i}/{count}', { i: current.value + 1, count: results.value.length }))
   if (r.kind === 'rows') parts.push(r.truncated ? t('{shown} de {total} linhas', { shown: r.rows.length, total: r.rowCount }) : t('{n} linha|{n} linhas', { n: r.rowCount }))
   if (r.kind === 'affected') parts.push(t('{n} afetada|{n} afetadas', { n: r.affected }))
@@ -261,7 +305,7 @@ function updateStatus() {
 }
 watch([current, results, pendingCount, () => i18n.locale], updateStatus)
 
-async function execute(sql) {
+async function execute(sql: string) {
   if (!sql.trim() || running.value || !guardPending()) return
   const unsafe = caps(sess).sql === false ? [] : unsafeWrites(sql, sess.connection.dialect)
   if (unsafe.length && !confirm(t('Sem WHERE, isto altera ou apaga todas as linhas:') + '\n\n' + unsafe.map((x) => x.slice(0, 200)).join('\n') + '\n\n' + t('Executar mesmo assim?'))) return
@@ -270,7 +314,7 @@ async function execute(sql) {
   snapshot('run')
   const t0 = performance.now()
   try {
-    const { results: res, tx } = await call('query/run', { sId: sess.key, sql, limit: store.rowLimit })
+    const { results: res, tx } = await call<{ results: QueryResult[]; tx: TxState }>('query/run', { sId: sess.key, sql, limit: store.rowLimit })
     sess.tx = tx
     lastSql = sql
     for (const r of res) if (r.kind === 'rows') Object.assign(r, { edits: {}, deleted: {} })
@@ -296,7 +340,7 @@ async function execute(sql) {
   }
 }
 
-const runAll = () => execute(editor.value.textForRun())
+const runAll = () => execute(editor.value!.textForRun())
 
 // The row limit (status bar) changed while this tab is on screen: a smaller
 // one trims the grid; a bigger one runs a truncated read again.
@@ -313,7 +357,7 @@ function moreRows() {
   const next = ROW_LIMITS.find((n) => n > store.rowLimit)
   if (next) setRowLimit(next)
 }
-const runCurrent = () => execute(editor.value.currentStatement())
+const runCurrent = () => execute(editor.value!.currentStatement())
 
 async function save() {
   if (tab.savedId) {
@@ -333,7 +377,7 @@ async function save() {
 }
 
 async function confirmSave() {
-  const title = saveDialog.value.title.trim()
+  const title = saveDialog.value!.title.trim()
   if (!title) return
   tab.savedId = await call('app/saveQuery', { query: { title, sql: tab.sql, workspaceId: activeId() } })
   // The versions so far follow the tab to its saved query.
@@ -348,9 +392,9 @@ async function confirmSave() {
   toast(t('Consulta salva'), 'success')
 }
 
-function startSplit(e) {
-  const rect = body.value.getBoundingClientRect()
-  const move = (ev) => { split.value = Math.min(85, Math.max(12, ((ev.clientY - rect.top) / rect.height) * 100)) }
+function startSplit(e: MouseEvent) {
+  const rect = body.value!.getBoundingClientRect()
+  const move = (ev: MouseEvent) => { split.value = Math.min(85, Math.max(12, ((ev.clientY - rect.top) / rect.height) * 100)) }
   const up = () => {
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', up)
@@ -361,7 +405,7 @@ function startSplit(e) {
   window.addEventListener('mouseup', up)
 }
 
-function label(r, i) {
+function label(r: QueryResult, i: number) {
   if (r.kind === 'rows') return `${r.command || t('Resultado')} ${i + 1} · ${r.rowCount}`
   if (r.kind === 'affected') return `${r.command || t('Comando')} ${i + 1} · ${r.affected}`
   return t('Erro {i}', { i: i + 1 })
@@ -470,8 +514,8 @@ function label(r, i) {
 
         <div v-if="result.truncated" class="trunc">
           <span>{{ t('Mostrando as primeiras {shown} de {total} linhas (limite no rodapé). Use LIMIT para refinar.', { shown: result.rows.length, total: result.rowCount }) }}</span>
-          <button v-if="store.rowLimit < ROW_LIMITS.at(-1) && rerunnable()" class="btn ghost sm" @click="moreRows">
-            {{ t('Mostrar até {n}', { n: ROW_LIMITS.find((n) => n > store.rowLimit).toLocaleString(i18n.locale) }) }}
+          <button v-if="store.rowLimit < ROW_LIMITS.at(-1)! && rerunnable()" class="btn ghost sm" @click="moreRows">
+            {{ t('Mostrar até {n}', { n: ROW_LIMITS.find((n) => n > store.rowLimit)!.toLocaleString(i18n.locale) }) }}
           </button>
         </div>
 

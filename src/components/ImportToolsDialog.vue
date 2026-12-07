@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Import saved connections (and saved queries) from other database tools:
 // the ones found on this machine, or a file the user picks. The main process
 // reads and keeps the passwords; this screen only sees whether one exists.
@@ -9,17 +9,51 @@ import { t } from '../lib/i18n'
 import { call, bridge } from '../lib/api'
 import { toast } from '../lib/store'
 import { workspaces, activeWorkspace, loadWorkspaces, setActive, cleanError } from '../lib/workspaces'
-import { engineOf } from '../../shared/engines.mjs'
+import { engineOf } from '../../shared/engines.mts'
+
+// A connection's settings as the importers read them (host, file, url…).
+interface ConnConfig {
+  host?: string
+  port?: number | string
+  database?: string
+  user?: string
+  file?: string
+  url?: string
+  account?: string
+  region?: string
+  project?: string
+  [key: string]: unknown
+}
+interface ConnLike { type: string; config?: ConnConfig | null }
+// One tool's preview (electron/importers/index.cts): no passwords, just flags.
+interface ToolConnection extends ConnLike {
+  i: number
+  name: string
+  folder: string
+  hasPassword: boolean
+  passwordElsewhere: boolean
+  skip: string | null
+  notes: string[]
+}
+interface ToolSource {
+  token: string
+  tool: string
+  label: string
+  path: string
+  warnings: string[]
+  queries: { title: string; lines: number }[]
+  connections: ToolConnection[]
+}
 
 const api = bridge.workspaces
-const found = ref(null) // detected sources
-const source = ref(null) // the preview being imported
-const picked = ref(new Set())
-const dest = ref('new') // 'new' | 'current'
+const found = ref<ToolSource[] | null>(null) // detected sources
+const source = ref<ToolSource | null>(null) // the preview being imported
+const picked = ref(new Set<number>())
+const dest = ref<'new' | 'current'>('new') // 'new' | 'current'
 const newName = ref('')
 const withPasswords = ref(true)
 const withQueries = ref(true)
-const existing = ref([])
+const existing = ref<ConnLike[]>([])
 const busy = ref('')
 const error = ref('')
 
@@ -29,9 +63,9 @@ const FORMATS = [
   'DbGate', 'Beekeeper Studio', 'RedisInsight', 'VS Code SQLTools / Azure Data Studio (settings.json)',
 ]
 
-const home = (p) => p.replace(/^\/(Users|home)\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~')
-const label = (type) => engineOf(type)?.label || type
-function where(c) {
+const home = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~')
+const label = (type: string) => engineOf(type)?.label || type
+function where(c: ConnLike) {
   const k = c.config
   if (!k) return ''
   if (k.file) return home(k.file)
@@ -40,20 +74,20 @@ function where(c) {
   if (k.host) return `${k.host}${k.port ? ':' + k.port : ''}${k.database ? ' / ' + k.database : ''}`
   return k.region || k.project || ''
 }
-const keyOf = (c) => {
+const keyOf = (c: ConnLike) => {
   const k = c.config || {}
   return [c.type, k.host || k.file || k.url || k.account || '', k.port || '', k.database || '', k.user || ''].join('|').toLowerCase()
 }
 
 const cur = computed(() => activeWorkspace())
-const dupes = computed(() => (dest.value === 'current' ? new Set(existing.value.map(keyOf)) : new Set()))
+const dupes = computed(() => (dest.value === 'current' ? new Set(existing.value.map(keyOf)) : new Set<string>()))
 const usable = computed(() => source.value?.connections.filter((c) => !c.skip) || [])
 const count = computed(() => usable.value.filter((c) => picked.value.has(c.i)).length)
 const withPw = computed(() => usable.value.filter((c) => picked.value.has(c.i) && c.hasPassword).length)
 const elsewhere = computed(() => usable.value.filter((c) => picked.value.has(c.i) && c.passwordElsewhere).length)
 const allOn = computed(() => usable.value.length > 0 && usable.value.every((c) => picked.value.has(c.i)))
 const folders = computed(() => {
-  const out = []
+  const out: { name: string; items: ToolConnection[] }[] = []
   for (const c of source.value?.connections || []) {
     let g = out.find((x) => x.name === c.folder)
     if (!g) out.push((g = { name: c.folder, items: [] }))
@@ -62,7 +96,7 @@ const folders = computed(() => {
   return out
 })
 
-async function run(kind, fn) {
+async function run<T>(kind: string, fn: () => Promise<T>) {
   busy.value = kind
   error.value = ''
   try {
@@ -76,7 +110,7 @@ async function run(kind, fn) {
 
 const detect = () => run('detect', async () => (found.value = await api.detectTools()))
 
-async function open(p) {
+async function open(p: ToolSource) {
   source.value = p
   newName.value = p.label
   dest.value = cur.value && !cur.value.connections ? 'current' : 'new'
@@ -91,25 +125,25 @@ const pickFile = () => run('file', async () => {
   const p = await api.toolFile()
   if (p) await open(p)
 })
-function toggle(c) {
+function toggle(c: ToolConnection) {
   const s = new Set(picked.value)
   s.has(c.i) ? s.delete(c.i) : s.add(c.i)
   picked.value = s
 }
-const toggleAll = () => (picked.value = allOn.value ? new Set() : new Set(usable.value.map((c) => c.i)))
-function setDest(v) {
+const toggleAll = () => (picked.value = allOn.value ? new Set<number>() : new Set(usable.value.map((c) => c.i)))
+function setDest(v: 'new' | 'current') {
   dest.value = v
   selectDefault()
 }
 
 const doImport = () => run('import', async () => {
-  const s = source.value
+  const s = source.value!
   const r = await api.importTool({
     token: s.token,
     picks: [...picked.value],
     withPasswords: withPasswords.value,
     withQueries: withQueries.value && s.queries.length > 0,
-    workspaceId: dest.value === 'current' ? cur.value.id : null,
+    workspaceId: dest.value === 'current' ? cur.value!.id : null,
     newName: newName.value.trim() || s.label,
   })
   await loadWorkspaces()

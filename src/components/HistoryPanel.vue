@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import { call } from '../lib/api'
 import { newQueryTab, store, useSession } from '../lib/store'
@@ -7,7 +7,18 @@ import Icon from './Icon.vue'
 
 const sess = useSession()
 
-const items = ref([])
+// A row of the app database's `history` table.
+interface HistoryEntry {
+  id: number
+  connection_id: number | null
+  sql: string
+  duration_ms: number | null
+  row_count: number | null
+  ok: number
+  created_at: string
+}
+
+const items = ref<HistoryEntry[]>([])
 const connectionId = () => sess.connection.saved?.id ?? null
 
 async function load() {
@@ -20,9 +31,9 @@ async function clear() {
   load()
 }
 
-function when(ts) {
+function when(ts: string) {
   const d = new Date(ts.replace(' ', 'T') + 'Z')
-  const diff = (Date.now() - d) / 1000
+  const diff = (Date.now() - d.getTime()) / 1000
   if (diff < 60) return t('agora')
   if (diff < 3600) return t('{n} min', { n: Math.floor(diff / 60) })
   if (diff < 86400) return t('{n} h', { n: Math.floor(diff / 3600) })

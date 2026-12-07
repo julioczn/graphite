@@ -1,8 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import type { PropType } from 'vue'
 import { call } from '../lib/api'
 import { toast, newQueryTab, selectSql, caps, useSession } from '../lib/store'
-import { engineOf } from '../../shared/engines.mjs'
+import type { TableTab as TableTabState, TxState } from '../lib/store'
+import { engineOf } from '../../shared/engines.mts'
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'
@@ -12,30 +14,52 @@ import ResultGrid from './ResultGrid.vue'
 import StructureView from './StructureView.vue'
 import TxControls from './TxControls.vue'
 
+interface ColumnMeta {
+  name: string
+  type?: string
+  nullable?: boolean
+  default?: unknown
+  primary?: boolean
+  references?: string | null
+}
+interface IndexMeta {
+  name: string
+  columns: string[]
+  unique?: boolean
+  primary?: boolean
+}
+type SortDir = 'asc' | 'desc'
+interface RowChange {
+  kind: 'delete' | 'update'
+  pk: Record<string, unknown>
+  column?: string
+  value?: unknown
+}
+
 const sess = useSession()
 
-const props = defineProps({ tab: Object, active: Boolean })
-const tab = props.tab
+const props = defineProps({ tab: Object as PropType<TableTabState>, active: Boolean })
+const tab = props.tab!
 const ident = { sId: sess.connection.sId, table: tab.table, schema: tab.schema }
 
 const loaded = ref(false)
 const loading = ref(false)
-const error = ref(null)
-const fields = ref([])
-const binary = ref([]) // byte columns arrive as preview text and must not be written back
-const rows = ref([])
-const total = ref(0)
+const error = ref<string | null>(null)
+const fields = ref<string[]>([])
+const binary = ref<number[]>([]) // byte columns arrive as preview text and must not be written back
+const rows = ref<unknown[][]>([])
+const total = ref<number | null | undefined>(0)
 const durationMs = ref(0)
 const limit = ref(100)
 const offset = ref(0)
-const sort = ref(null)
+const sort = ref<{ col: string; dir: SortDir } | null>(null)
 const filterText = ref('')
 const where = ref('')
-const columns = ref([])
-const indexes = ref([])
+const columns = ref<ColumnMeta[]>([])
+const indexes = ref<IndexMeta[]>([])
 const ddl = ref('')
-const edits = ref({})
-const deleted = ref({})
+const edits = ref<Record<string, unknown>>({})
+const deleted = ref<Record<number, boolean>>({})
 const applying = ref(false)
 
 const pk = computed(() => columns.value.filter((c) => c.primary).map((c) => c.name))
@@ -54,7 +78,7 @@ const pendingCount = computed(() => Object.keys(edits.value).length + Object.key
 // total is null when the engine can't count cheaply (Cassandra, DynamoDB…).
 const unknownTotal = computed(() => total.value === null || total.value === undefined)
 const from = computed(() => (total.value || (unknownTotal.value && rows.value.length) ? offset.value + 1 : 0))
-const hasNext = computed(() => (unknownTotal.value ? rows.value.length >= limit.value : to.value < total.value))
+const hasNext = computed(() => (unknownTotal.value ? rows.value.length >= limit.value : to.value < total.value!))
 const filterLabel = computed(() => engineOf(sess.connection.engine)?.filter?.label || 'WHERE')
 const filterPlaceholder = computed(() => engineOf(sess.connection.engine)?.filter?.placeholder)
 const to = computed(() => offset.value + rows.value.length)
@@ -135,7 +159,7 @@ function clearFilter() {
 }
 
 // dir comes from the header menu; a header click cycles asc → desc → none.
-function onSort(col, dir) {
+function onSort(col: string, dir?: SortDir | null) {
   if (!guardPending()) return
   if (dir !== undefined) sort.value = dir ? { col, dir } : null
   else if (sort.value?.col !== col) sort.value = { col, dir: 'asc' }
@@ -145,7 +169,7 @@ function onSort(col, dir) {
 }
 
 // Right-click "filter by this value": narrows the current WHERE.
-function onFilter(field, value, negate) {
+function onFilter(field: string, value: unknown, negate: boolean) {
   if (!guardPending()) return
   const type = columns.value.find((c) => c.name === field)?.type
   const cond = condition(field, value, negate, type)
@@ -155,14 +179,14 @@ function onFilter(field, value, negate) {
   loadPage()
 }
 
-function page(dir) {
+function page(dir: number) {
   if (!guardPending()) return
   offset.value = Math.max(0, offset.value + dir * limit.value)
   loadPage()
 }
 
-function setLimit(e) {
-  limit.value = Number(e.target.value)
+function setLimit(e: Event) {
+  limit.value = Number((e.target as HTMLSelectElement).value)
   offset.value = 0
   loadPage()
 }
@@ -171,7 +195,7 @@ function refresh() {
   if (guardPending()) loadPage()
 }
 
-function onEdit(r, c, value) {
+function onEdit(r: number, c: number, value: unknown) {
   const k = `${r}:${c}`
   const next = { ...edits.value }
   if (value === rows.value[r][c] || (value !== null && rows.value[r][c] !== null && String(rows.value[r][c]) === value)) delete next[k]
@@ -179,32 +203,32 @@ function onEdit(r, c, value) {
   edits.value = next
 }
 
-function onToggleDelete(r) {
+function onToggleDelete(r: number) {
   const next = { ...deleted.value }
   if (next[r]) delete next[r]
   else next[r] = true
   deleted.value = next
 }
 
-function pkOf(r) {
+function pkOf(r: number) {
   return Object.fromEntries(pk.value.map((name) => [name, rows.value[r][fields.value.indexOf(name)]]))
 }
 
 async function apply() {
-  const changes = []
+  const changes: RowChange[] = []
   for (const r of Object.keys(deleted.value)) changes.push({ kind: 'delete', pk: pkOf(Number(r)) })
-  const updates = []
+  const updates: RowChange[] = []
   for (const [k, value] of Object.entries(edits.value)) {
     const [r, c] = k.split(':').map(Number)
     if (deleted.value[r]) continue
     updates.push({ kind: 'update', pk: pkOf(r), column: fields.value[c], value })
   }
   // Key columns last, so the other updates of a row still find it by its old key.
-  updates.sort((a, b) => pk.value.includes(a.column) - pk.value.includes(b.column))
+  updates.sort((a, b) => Number(pk.value.includes(a.column!)) - Number(pk.value.includes(b.column!)))
   changes.push(...updates)
   applying.value = true
   try {
-    const { affected, tx } = await call('table/apply', { ...ident, changes })
+    const { affected, tx } = await call<{ affected: number; tx: TxState }>('table/apply', { ...ident, changes })
     sess.tx = tx
     const msg = `${t('{n} alteração aplicada|{n} alterações aplicadas', { n: changes.length })} (${t('{n} linha|{n} linhas', { n: affected })})`
     toast(tx.autoCommit ? msg : t('{msg} na transação — use Commit para gravar', { msg }), 'success', tx.autoCommit ? 3200 : 5000)

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 // Updates dialog: version state, download progress, release notes, auto-check.
 // Opened from UpdateButton or from the "new version" toast.
 import { computed } from 'vue'
@@ -8,7 +8,7 @@ import { t, fmtNumber, fmtDateTime } from '../lib/i18n'
 import { renderMarkdown } from '../lib/markdown'
 import { update, hasUpdate, checkUpdate, downloadUpdate, installUpdate, setAutoUpdate, openReleasePage } from '../lib/update'
 
-const mb = (n) => fmtNumber(n / 1024 / 1024, { maximumFractionDigits: 1 })
+const mb = (n: number) => fmtNumber(n / 1024 / 1024, { maximumFractionDigits: 1 })
 const pct = computed(() => (update.progress?.total ? Math.round((update.progress.received / update.progress.total) * 100) : 0))
 // Release notes: the GitHub body is the CHANGELOG section; show it as Markdown.
 const notes = computed(() => renderMarkdown((update.latest?.notes || '').trim()))
@@ -28,8 +28,8 @@ const notes = computed(() => renderMarkdown((update.latest?.notes || '').trim())
     </template>
     <template v-else-if="hasUpdate()">
       <Icon name="download" :size="15" />
-      <span><b>{{ t('Graphite {version}', { version: update.latest.version }) }}</b>
-        <span v-if="update.latest.publishedAt" class="muted"> · {{ fmtDateTime(update.latest.publishedAt, { dateStyle: 'medium' }) }}</span></span>
+      <span><b>{{ t('Graphite {version}', { version: update.latest!.version }) }}</b>
+        <span v-if="update.latest!.publishedAt" class="muted"> · {{ fmtDateTime(update.latest!.publishedAt, { dateStyle: 'medium' }) }}</span></span>
     </template>
     <template v-else>
       <Icon name="info" :size="15" /> {{ t('Ainda não verificado.') }}
@@ -38,10 +38,10 @@ const notes = computed(() => renderMarkdown((update.latest?.notes || '').trim())
 
   <div v-if="update.status === 'downloading' || update.status === 'ready'" class="progress">
     <div class="bar"><div :style="{ width: pct + '%' }" /></div>
-    <span class="muted">{{ update.status === 'ready' ? t('Baixado e verificado') : `${mb(update.progress.received)} / ${mb(update.progress.total)} MB` }}</span>
+    <span class="muted">{{ update.status === 'ready' ? t('Baixado e verificado') : `${mb(update.progress!.received)} / ${mb(update.progress!.total)} MB` }}</span>
   </div>
 
-  <div v-if="hasUpdate() && update.latest.notes" class="notes md">
+  <div v-if="hasUpdate() && update.latest!.notes" class="notes md">
     <template v-for="(b, k) in notes" :key="k">
       <div v-if="b.type === 'html'" v-html="b.html" />
       <pre v-else>{{ b.code }}</pre>
@@ -53,7 +53,7 @@ const notes = computed(() => renderMarkdown((update.latest?.notes || '').trim())
   </p>
 
   <label class="check auto">
-    <input type="checkbox" :checked="update.auto" @change="setAutoUpdate($event.target.checked)" />
+    <input type="checkbox" :checked="update.auto" @change="setAutoUpdate(($event.target as HTMLInputElement).checked)" />
     {{ t('Verificar atualizações automaticamente') }}
   </label>
   <p class="muted small">{{ t('Consulta as releases do Graphite no GitHub ao abrir o app e a cada 6 horas. Nada sobre você ou seus bancos é enviado.') }}</p>
