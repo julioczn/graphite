@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-06
+
 ### Changed
 - **The code base is now TypeScript** (strict), in the main and utility processes, the drivers, the shared code, the
   Vue renderer, the build scripts and the website script. No change in behaviour. `npm run typecheck` checks every
@@ -349,7 +351,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/julioczn/graphite/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/julioczn/graphite/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/julioczn/graphite/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/julioczn/graphite/compare/v0.16.0...v0.17.0
