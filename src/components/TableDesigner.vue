@@ -211,9 +211,13 @@ const script = computed<{ statements: string[]; warnings: string[]; recreate?: b
 })
 const sql = computed(() => script.value.statements.join('\n\n'))
 const changed = computed(() => script.value.statements.length > 0)
+// What Apply runs: a statement made only of comment lines (a change the
+// database can't make, left in the script with a warning) runs nothing.
+const runnable = computed(() => script.value.statements.filter((s) => s.split('\n').some((l) => l.trim() && !l.trim().startsWith('--'))))
 
 async function apply() {
-  let statements = script.value.statements
+  let statements = runnable.value
+  if (!statements.length) return
   // SQLite's rebuild opens its own transaction; inside a manual one it can't.
   if (script.value.recreate && (!sess.tx.autoCommit || sess.tx.open)) statements = statements.filter((s) => !/^(BEGIN|COMMIT);$/.test(s))
   const ddlWarn = !sess.tx.autoCommit && ['mysql', 'oracle'].includes(dialect) ? '\n\n' + t('Atenção: neste banco DDL faz commit da transação aberta.') : ''
@@ -265,7 +269,7 @@ function reset() {
       <span class="grow" />
       <button v-if="!isNew" class="btn ghost sm" :disabled="!changed || applying" @click="reset"><Icon name="undo" :size="12" /> {{ t('Descartar') }}</button>
       <button class="btn ghost sm" :disabled="!changed" @click="openInEditor"><Icon name="code" :size="12" /> {{ t('Abrir no editor') }}</button>
-      <button class="btn primary sm" :disabled="!changed || applying || !!problems.length" @click="apply">
+      <button class="btn primary sm" :disabled="!runnable.length || applying || !!problems.length" @click="apply">
         <Icon name="check" :size="12" /> {{ applying ? t('Aplicando…') : isNew ? t('Criar tabela') : t('Aplicar') }}
       </button>
     </div>
@@ -353,7 +357,7 @@ function reset() {
       </div>
 
       <aside class="script">
-        <h3>{{ isNew ? 'CREATE' : 'ALTER' }} <span class="grow" /><span class="muted small">{{ t('{n} instrução|{n} instruções', { n: script.statements.length }) }}</span></h3>
+        <h3>{{ isNew ? 'CREATE' : 'ALTER' }} <span class="grow" /><span class="muted small">{{ t('{n} instrução|{n} instruções', { n: runnable.length }) }}</span></h3>
         <div v-for="p in problems" :key="p" class="warn"><Icon name="alert" :size="12" /> {{ p }}</div>
         <div v-for="w in script.warnings" :key="w" class="warn"><Icon name="info" :size="12" /> {{ w }}</div>
         <pre v-if="sql">{{ sql }}</pre>
