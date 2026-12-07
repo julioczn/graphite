@@ -63,7 +63,7 @@
     "electron-builder": "^26.18.0",
     "sql-formatter": "^15.10.0",
     "typescript": "~6.0.3",
-    "vite": "^6.4.4",
+    "vite": "^8.4.1",
     "vue": "^3.5.44",
     "vue-tsc": "^3.4.0",
     "wait-on": "^8.0.5"
