@@ -9,7 +9,7 @@ import { t } from '../lib/i18n'
 import { call, bridge } from '../lib/api'
 import { toast } from '../lib/store'
 import { workspaces, activeWorkspace, loadWorkspaces, setActive, cleanError } from '../lib/workspaces'
-import { engineOf } from '../../shared/engines.mjs'
+import { engineOf } from '../../shared/engines.mts'
 
 const api = bridge.workspaces
 const found = ref(null) // detected sources

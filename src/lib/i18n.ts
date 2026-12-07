@@ -1,7 +1,7 @@
 // Renderer side of shared/i18n.mjs: a reactive locale so every t() in a
 // template re-renders when the language changes.
 import { reactive } from 'vue'
-import { translate, intlLocale, LOCALES } from '../../shared/i18n.mjs'
+import { translate, intlLocale, LOCALES } from '../../shared/i18n.mts'
 import { bridge } from './api'
 
 export { LOCALES }

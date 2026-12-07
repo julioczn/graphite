@@ -12,7 +12,7 @@ import { syntaxHighlighting, syntaxTree, HighlightStyle, bracketMatching, indent
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, snippet, snippetCompletion } from '@codemirror/autocomplete'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
-import { splitStatements } from '../../shared/sql.mjs'
+import { splitStatements } from '../../shared/sql.mts'
 import { shortcut } from '../lib/keys'
 import { snippetsFor, plain } from '../lib/snippets'
 import { withTableAliases } from '../lib/sqlAlias'

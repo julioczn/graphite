@@ -1,7 +1,7 @@
 name: Packages
 
 # Builds the macOS, Windows and Linux packages and checks each one starts and
-# runs queries (scripts/smoke.mjs). The Linux packages are also installed and
+# runs queries (scripts/smoke.mts). The Linux packages are also installed and
 # started in clean Rocky Linux (RHEL/CentOS family), Fedora, Arch and Ubuntu
 # containers. Called by the release workflow; also runs on pull requests that
 # touch packaging, and by hand.
@@ -18,7 +18,7 @@ on:
       - package-lock.json
       - build/**
       - scripts/**
-      - electron/updater.cjs
+      - electron/updater.cts
       - .github/workflows/packages.yml
       - .github/workflows/release.yml
 
@@ -61,7 +61,7 @@ jobs:
       # DuckDB ships one native binding per platform; npm installs only the
       # runner's, so fetch the other architectures being packaged.
       - name: Native bindings for every target
-        run: node scripts/native-bindings.mjs ${{ matrix.natives }}
+        run: node scripts/native-bindings.mts ${{ matrix.natives }}
       - name: Package
         run: npx electron-builder ${{ matrix.target }} --publish never
         env:
@@ -69,7 +69,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - name: Smoke test (macOS, Windows)
         if: runner.os != 'Linux'
-        run: node scripts/smoke.mjs ${{ matrix.app }}
+        run: node scripts/smoke.mts ${{ matrix.app }}
       # The installer itself: silent per-user install (what in-app updates run),
       # then the installed copy, with the uninstaller the updater looks for.
       - name: Install with the Windows installer and smoke test it
@@ -80,10 +80,10 @@ jobs:
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Graphite'
           if (-not (Test-Path (Join-Path $dir 'Uninstall Graphite.exe'))) { throw "not installed in $dir" }
-          node scripts/smoke.mjs (Join-Path $dir 'Graphite.exe')
+          node scripts/smoke.mts (Join-Path $dir 'Graphite.exe')
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a node scripts/smoke.mjs ${{ matrix.app }} --no-sandbox
+        run: xvfb-run -a node scripts/smoke.mts ${{ matrix.app }} --no-sandbox
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ runner.os }}

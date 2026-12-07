@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs a Linux package in a clean container of the target distribution,
-# starts Graphite there under Xvfb and runs scripts/smoke.mjs against it.
+# starts Graphite there under Xvfb and runs scripts/smoke.mts against it.
 #   scripts/ci/distro-test.sh <rocky|fedora|arch|ubuntu> <release dir>
 set -euo pipefail
 distro=$1
@@ -34,7 +34,7 @@ docker run -d --name "$name" --network host -v "$dir:/r:ro" "$image" bash -c "
 "
 cleanup() { docker logs "$name" 2>&1 | tail -40; docker rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-SMOKE_ATTACH=1 node "$(dirname "$0")/../smoke.mjs" &
+SMOKE_ATTACH=1 node "$(dirname "$0")/../smoke.mts" &
 smoke=$!
 # The app runs in the foreground of the container: if the container stops
 # (install failed, the app crashed), fail now instead of waiting for the timeout.

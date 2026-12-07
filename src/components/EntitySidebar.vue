@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { call } from '../lib/api'
 import { openTableTab, newQueryTab, refreshEntities, selectSql, tableKey, toast, openErTab, caps, useSession, openObjectSource, openDesignTab, openAdminTab, openCompareTab, store } from '../lib/store'
-import { DDL_DIALECTS } from '../../shared/ddl.mjs'
+import { DDL_DIALECTS } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 import SchemaPicker from './SchemaPicker.vue'
 import ContextMenu from './ContextMenu.vue'

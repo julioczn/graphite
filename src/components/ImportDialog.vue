@@ -6,7 +6,7 @@ import { reactive, ref, computed, watch } from 'vue'
 import { call, bridge } from '../lib/api'
 import { startJob, toast, tableKey, useSession } from '../lib/store'
 import { t } from '../lib/i18n'
-import { renderType } from '../../shared/ddl.mjs'
+import { renderType } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 

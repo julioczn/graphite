@@ -13,7 +13,7 @@
 // url, extra) and `ignored` lists the parameters Graphite has no field for.
 // Credentials never stay inside a stored URL: they move to user/password,
 // which the form saves encrypted.
-import { engineOf } from './engines.mjs'
+import { engineOf } from './engines.mts'
 
 // Error messages are pt-BR source keys; the UI translates them (e.i18n).
 const t = (key, params) => ({ key, params })

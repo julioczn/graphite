@@ -4,7 +4,7 @@
 // database (workspaces), and runs a query on SQLite and on DuckDB (a native
 // module, the part most likely to break on a new platform). Exits non-zero
 // on any failure. Used by CI on macOS, Windows and Linux.
-//   node scripts/smoke.mjs <path to the app executable> [extra app args…]
+//   node scripts/smoke.mts <path to the app executable> [extra app args…]
 // With SMOKE_ATTACH=1 it doesn't start anything and checks an app already
 // listening on port 9555 (a package installed in a Linux container).
 import { spawn } from 'node:child_process'
@@ -15,7 +15,7 @@ import path from 'node:path'
 const attach = process.env.SMOKE_ATTACH === '1'
 const [exe, ...extra] = process.argv.slice(2)
 if (!exe && !attach) {
-  console.error('usage: smoke.mjs <executable> [args…]')
+  console.error('usage: smoke.mts <executable> [args…]')
   process.exit(2)
 }
 const PORT = 9555

@@ -2,7 +2,7 @@
 // warnings shown in the editor, and finding every use of an identifier for
 // "rename symbol". All of them skip strings and comments.
 import { format } from 'sql-formatter'
-import { splitStatements, commandOf } from '../../shared/sql.mjs'
+import { splitStatements, commandOf } from '../../shared/sql.mts'
 import { t } from './i18n'
 
 const FORMATTER = {

@@ -10,8 +10,8 @@ import { workspaces, activeId, touched, loadWorkspaces } from '../lib/workspaces
 import { t } from '../lib/i18n'
 import { shortcut } from '../lib/keys'
 import { ai } from '../lib/ai'
-import { ENGINES, engineOf } from '../../shared/engines.mjs'
-import { parseConnectionUrl } from '../../shared/connurl.mjs'
+import { ENGINES, engineOf } from '../../shared/engines.mts'
+import { parseConnectionUrl } from '../../shared/connurl.mts'
 
 const engine = (id) => engineOf(id) || engineOf('postgres')
 // Oracle: the service name; SQL Server: the initial database.

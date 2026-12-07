@@ -26,7 +26,7 @@ import DataCompareDialog from './DataCompareDialog.vue'
 import UsagesDialog from './UsagesDialog.vue'
 import LanguageMenu from './LanguageMenu.vue'
 import UpdateButton from './UpdateButton.vue'
-import { engineOf } from '../../shared/engines.mjs'
+import { engineOf } from '../../shared/engines.mts'
 import { ai } from '../lib/ai'
 
 // One open connection (session). Side by side, two of these share the window.

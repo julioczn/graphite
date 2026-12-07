@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Checks the translations: every t('…') key used in the code must exist in
-// each dictionary (shared/locales/*.mjs) with the same {placeholders} and the
+// each dictionary (shared/locales/*.mts) with the same {placeholders} and the
 // same plural form, and dictionaries shouldn't keep unused keys.
-//   node scripts/i18n-check.mjs            → report, exit 1 on problems
-//   node scripts/i18n-check.mjs --suspects → also list Portuguese-looking text
+//   node scripts/i18n-check.mts            → report, exit 1 on problems
+//   node scripts/i18n-check.mts --suspects → also list Portuguese-looking text
 //                                            outside t() (likely untranslated)
-//   node scripts/i18n-check.mjs --missing <locale> → JSON of missing keys
+//   node scripts/i18n-check.mts --missing <locale> → JSON of missing keys
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -20,7 +20,7 @@ function* files(dir) {
     const rel = path.join(dir, e.name)
     if (SKIP.test(rel + '/')) continue
     if (e.isDirectory()) yield* files(rel)
-    else if (/\.(vue|js|mjs|cjs)$/.test(e.name)) yield rel
+    else if (/\.(vue|ts|mts|cts)$/.test(e.name)) yield rel
   }
 }
 
@@ -46,10 +46,10 @@ for (const f of DIRS.flatMap((d) => [...files(d)])) {
 }
 
 const placeholders = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',')
-const locales = fs.readdirSync(path.join(root, 'shared/locales')).filter((f) => f.endsWith('.mjs'))
+const locales = fs.readdirSync(path.join(root, 'shared/locales')).filter((f) => f.endsWith('.mts'))
 const report = {}
 for (const lf of locales) {
-  const id = lf.replace(/\.mjs$/, '')
+  const id = lf.replace(/\.mts$/, '')
   const dict = (await import(pathToFileURL(path.join(root, 'shared/locales', lf)))).default
   const missing = [...used.keys()].filter((k) => !(k in dict))
   const unused = Object.keys(dict).filter((k) => !used.has(k))

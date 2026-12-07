@@ -7,8 +7,8 @@
 //   t('{n} linha|{n} linhas', { n })                 → plural (one|other)
 //
 // Keys must be string literals so scripts/i18n-check.mjs can find them.
-import en from './locales/en.mjs'
-import es from './locales/es.mjs'
+import en from './locales/en.mts'
+import es from './locales/es.mts'
 
 export const LOCALES = [
   { id: 'pt-BR', name: 'Português (Brasil)', intl: 'pt-BR' },

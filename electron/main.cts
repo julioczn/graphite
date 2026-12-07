@@ -95,7 +95,7 @@ function createWindow() {
     backgroundColor: "#0a0a0a",
     title: "Graphite",
     autoHideMenuBar: true,
-    icon: path.join(__dirname, "..", "build", "icon.png"),
+    icon: path.join(__dirname, "..", "..", "build", "icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -111,7 +111,7 @@ function createWindow() {
   });
 
   if (isDev) win.loadURL(process.env.VITE_DEV_SERVER_URL);
-  else win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  else win.loadFile(path.join(__dirname, "..", "..", "dist", "index.html"));
 }
 
 // --- IPC: things only the main process can do -----------------------------

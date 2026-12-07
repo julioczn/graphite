@@ -2,7 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import { call } from '../lib/api'
 import { toast, newQueryTab, selectSql, caps, useSession } from '../lib/store'
-import { engineOf } from '../../shared/engines.mjs'
+import { engineOf } from '../../shared/engines.mts'
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'

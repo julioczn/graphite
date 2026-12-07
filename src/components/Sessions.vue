@@ -7,7 +7,7 @@ import { store, showSession, focusPane, toggleSplit, closeConnection, newConnect
 import { t } from '../lib/i18n'
 import { shortcut } from '../lib/keys'
 import { ai } from '../lib/ai'
-import { engineOf } from '../../shared/engines.mjs'
+import { engineOf } from '../../shared/engines.mts'
 import Icon from './Icon.vue'
 import Workspace from './Workspace.vue'
 import AiPanel from './AiPanel.vue'

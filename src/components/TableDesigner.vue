@@ -6,7 +6,7 @@ import { ref, reactive, computed, watch } from 'vue'
 import { call } from '../lib/api'
 import { toast, refreshEntities, newQueryTab, useSession, tableKey, store } from '../lib/store'
 import { t } from '../lib/i18n'
-import { TYPE_SUGGESTIONS, createTable, alterTable, useTranslator } from '../../shared/ddl.mjs'
+import { TYPE_SUGGESTIONS, createTable, alterTable, useTranslator } from '../../shared/ddl.mts'
 import Icon from './Icon.vue'
 
 useTranslator(t)

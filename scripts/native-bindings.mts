@@ -2,7 +2,7 @@
 // Installs DuckDB's native binding for each target of a build, so one machine
 // can package other architectures (npm only installs the host's binding).
 // electron-builder then keeps just the matching one per package (see build.files).
-//   node scripts/native-bindings.mjs <platform> <arch> [arch…]
+//   node scripts/native-bindings.mts <platform> <arch> [arch…]
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ import path from 'node:path'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const [platform, ...archs] = process.argv.slice(2)
 if (!platform || !archs.length) {
-  console.error('usage: native-bindings.mjs <platform> <arch> [arch…]')
+  console.error('usage: native-bindings.mts <platform> <arch> [arch…]')
   process.exit(1)
 }
 const { version } = JSON.parse(readFileSync(path.join(root, 'node_modules/@duckdb/node-bindings/package.json'), 'utf8'))

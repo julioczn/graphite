@@ -1,0 +1,17 @@
+{
+  // The website's script: site/site.ts → docs/site.js (served as is by GitHub Pages).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "target": "es2017",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "legacy",
+    "isolatedModules": false,
+    "lib": ["es2017", "dom", "dom.iterable"],
+    "types": [],
+    "outDir": "docs",
+    "rootDir": "site",
+    "removeComments": false
+  },
+  "files": ["site/site.ts"]
+}
