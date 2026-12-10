@@ -47,6 +47,10 @@
 - **Export** tables or full query results to Excel (`.xlsx`), CSV, JSON, JSON Lines or SQL `INSERT`s, with no row limit.
   Excel files keep each value's type (numbers, dates, text with its leading zeros), one sheet per table, with a frozen
   header and filters.
+- **Query data files with SQL**: open a CSV, TSV, Excel, Parquet or JSON file, or a whole folder of them, as a
+  connection. Each file (each sheet, in a workbook) is a table you can join, filter, export or copy into a real
+  database; CSVs are read in place, so a query always sees the file as it is. Decimal comma, `;` separators and
+  Latin-1 files are recognised, and the files are never changed.
 - **Import** CSV, TSV, JSON, JSON Lines or Excel (`.xlsx`) into a table, existing or created from the file: column
   mapping, decimal comma and day/month dates detected, empty-as-NULL, all-or-nothing or skipping bad rows.
 - **Copy between connections**: tables or a query result from one open connection to another, across engines
@@ -107,6 +111,7 @@
 | Trino / Starburst | ✅ | "Database" = `catalog` or `catalog.schema`; read-only grid |
 | Firebird 3+ | ✅ | "Database" = path or alias on the server |
 | DuckDB | ✅ | Local `.duckdb` file; AI asks for approval on every query |
+| Data files (CSV, TSV, Excel, Parquet, JSON) | ✅ | A file or a folder, read-only: each file is a table (each sheet of a workbook); queried through an in-memory DuckDB |
 | Snowflake | 🧪 beta | Programmatic Access Token; read-only grid; not yet tested against a real account |
 | BigQuery | 🧪 beta | Service account key (JSON); read-only grid; tested with the open-source emulator |
 | MongoDB | ✅ | mongosh-style commands (`db.orders.find({…})`); JSON filter; grid editing keeps BSON types |

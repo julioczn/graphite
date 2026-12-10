@@ -224,7 +224,8 @@ async function refresh() {
       </div>
     </div>
 
-    <SchemaPicker v-if="sess.connection.dialect !== 'sqlite'" />
+    <!-- (one file or folder: nothing to pick) -->
+    <SchemaPicker v-if="sess.connection.dialect !== 'sqlite' && sess.connection.engine !== 'files'" />
 
     <div class="search">
       <Icon name="filter" :size="13" />

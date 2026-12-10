@@ -13,7 +13,7 @@
 // url, extra) and `ignored` lists the parameters Graphite has no field for.
 // Credentials never stay inside a stored URL: they move to user/password,
 // which the form saves encrypted.
-import { engineOf, type EngineId } from './engines.mts'
+import { engineOf, FILE_EXTS, type EngineId } from './engines.mts'
 
 /** Connection form fields filled from a URL. */
 export interface ConnFields {
@@ -335,8 +335,10 @@ export function parseConnectionUrl(input: string | null | undefined, currentType
     case 'duckdb': {
       const file = filePath(text)
       if (!file) throw fail(t('A URL não tem o caminho do arquivo.'))
-      // A .duckdb file is DuckDB even behind file: or sqlite:.
-      return { type: /\.(duckdb|ddb)$/i.test(file) ? 'duckdb' : type, fields: { file }, ignored: [] }
+      // A .duckdb file is DuckDB even behind file: or sqlite:; a data file
+      // (CSV, Excel…) opens as files.
+      const ext = /\.([a-z0-9]+)$/i.exec(file)?.[1]?.toLowerCase() || ''
+      return { type: /^(duckdb|ddb)$/.test(ext) ? 'duckdb' : FILE_EXTS.includes(ext) ? 'files' : type, fields: { file }, ignored: [] }
     }
     case 'oracle':
       if (/^oracle:thin:/i.test(text)) return oracleThin(text.slice('oracle:'.length))

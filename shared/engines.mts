@@ -40,7 +40,7 @@ export type EngineId =
   | 'postgres' | 'cockroachdb' | 'redshift' | 'greengage'
   | 'sqlserver' | 'oracle' | 'firebird' | 'clickhouse' | 'trino' | 'snowflake' | 'bigquery'
   | 'mongodb' | 'redis' | 'cassandra' | 'scylladb' | 'dynamodb' | 'surrealdb'
-  | 'sqlite' | 'duckdb' | 'libsql'
+  | 'sqlite' | 'duckdb' | 'libsql' | 'files'
 
 export type EngineFamily =
   | 'mysql' | 'postgres' | 'sqlite' | 'mssql' | 'oracle' | 'clickhouse' | 'trino' | 'firebird'
@@ -142,6 +142,9 @@ const engine = (id: EngineId, label: string, family: EngineFamily, extra: Engine
 const PG: Partial<Caps> = { schemas: 'schema', savepoints: true, backup: true, cursors: true }
 const NOSQL: Partial<Caps> = { sql: false, transactions: false, manualMode: false, aiReadOnly: false, er: false, restore: false }
 const MY: Partial<Caps> = { schemas: 'database', backup: true }
+
+/** What a files connection reads. */
+export const FILE_EXTS = ['csv', 'tsv', 'tab', 'xlsx', 'xlsm', 'parquet', 'json', 'jsonl', 'ndjson']
 
 export const ENGINES: Engine[] = [
   engine('mysql', 'MySQL', 'mysql', { port: '3306', caps: MY }),
@@ -245,6 +248,14 @@ export const ENGINES: Engine[] = [
   // local files (read_csv…), so every AI query needs approval.
   engine('duckdb', 'DuckDB', 'duckdb', { fields: 'file', exts: ['duckdb', 'ddb', 'db'], caps: { schemas: 'schema', aiReadOnly: false } }),
   engine('libsql', 'LibSQL / Turso', 'sqlite', { fields: 'url', caps: { manualMode: false } }),
+  // A file or a folder of data files (CSV, Excel, Parquet, JSON), queried through an
+  // in-memory DuckDB (electron/drivers/files.cjs). Read-only: views over the files,
+  // Excel sheets loaded as tables; nothing is written back.
+  engine('files', 'CSV / Excel / Parquet', 'duckdb', {
+    fields: 'file',
+    exts: FILE_EXTS,
+    caps: { schemas: null, transactions: false, manualMode: false, backup: false, restore: false, er: false, aiReadOnly: false, edit: false },
+  }),
 ]
 
 const BY_ID = new Map<string | null | undefined, Engine>(ENGINES.map((e) => [e.id, e]))

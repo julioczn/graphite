@@ -6,6 +6,11 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 ## [Unreleased]
 
 ### Added
+- **Data files as a connection: CSV, TSV, Excel, Parquet and JSON, queried with SQL.** Pick a file or a folder; each
+  file is a table (each sheet, in a workbook) to join, filter, export or copy into a database. CSV, Parquet and JSON
+  are read in place through an in-memory DuckDB, so a query sees the file as it is now; workbooks are loaded per sheet.
+  Refreshing the sidebar picks up new, changed and removed files. Decimal comma, `;` separators and Latin-1 files are
+  recognised, nothing is downloaded and the files are never changed. `file:` URLs to a data file open this way too.
 - **Export to Excel (`.xlsx`).** Tables, a whole query result or the rows on screen, with no new dependency and no row
   limit (streamed; past Excel's 1,048,576 rows a sheet carries on in the next one). Each value keeps its type: numbers,
   booleans, dates and date-times as Excel dates, exact decimals as numbers, and text as text, so codes with leading
