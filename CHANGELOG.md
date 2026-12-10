@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-10
+
 ### Added
 - **Data files as a connection: CSV, TSV, Excel, Parquet and JSON, queried with SQL.** Pick a file or a folder; each
   file is a table (each sheet, in a workbook) to join, filter, export or copy into a database. CSV, Parquet and JSON
@@ -364,7 +366,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/julioczn/graphite/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/julioczn/graphite/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/julioczn/graphite/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/julioczn/graphite/compare/v0.17.0...v0.18.0
