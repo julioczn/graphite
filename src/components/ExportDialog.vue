@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Export whole tables (one file each) or the full result of a query.
+// Export whole tables (one file each; one sheet each in Excel) or the full result of a query.
 import { reactive, ref, computed, watch, type PropType } from 'vue'
 import { bridge } from '../lib/api'
 import { startJob, toast, tableKey, useSession } from '../lib/store'
@@ -22,6 +22,7 @@ const FORMATS = [
   { id: 'csv', label: 'CSV', ext: 'csv' },
   { id: 'json', label: 'JSON', ext: 'json' },
   { id: 'jsonl', label: 'JSON Lines', ext: 'jsonl' },
+  { id: 'xlsx', label: 'Excel', ext: 'xlsx' },
   // INSERT statements only make sense for SQL databases.
   ...(sess.connection?.caps?.sql === false ? [] : [{ id: 'sql', label: 'SQL INSERT', ext: 'sql' }]),
 ]
@@ -45,6 +46,8 @@ const filter = ref('')
 const isQuery = computed(() => !!props.query)
 const chosen = computed(() => all.filter((t) => form.selected.includes(key(t))))
 const many = computed(() => !isQuery.value && chosen.value.length > 1)
+// Several tables: a folder of files, except Excel (one workbook, a sheet each).
+const toFolder = computed(() => many.value && form.format !== 'xlsx')
 const fmt = computed(() => FORMATS.find((f) => f.id === form.format))
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -53,11 +56,11 @@ const shown = computed(() => {
 const canStart = computed(() => form.target && !form.busy && (isQuery.value || chosen.value.length))
 
 // The destination changes nature (file vs folder) with the selection.
-watch([many, () => form.format], () => { form.target = '' })
+watch([toFolder, () => form.format], () => { form.target = '' })
 
 async function chooseTarget() {
   const base = isQuery.value ? props.name : chosen.value[0]?.name || 'export'
-  const target = await bridge.choosePath(many.value
+  const target = await bridge.choosePath(toFolder.value
     ? { mode: 'folder', title: t('Pasta de destino (um arquivo por tabela)') }
     : { mode: 'save', title: t('Salvar exportação'), defaultName: `${base.replace(/[^\w.-]+/g, '_')}.${fmt.value!.ext}`, filters: [{ name: fmt.value!.label, extensions: [fmt.value!.ext] }] })
   if (target) form.target = target
@@ -73,7 +76,7 @@ async function start() {
         ? { query: props.query, file: form.target, sqlTable: form.sqlTable }
         : {
             tables: chosen.value.map((tbl) => ({ name: tbl.name, schema: tbl.schema, where: chosen.value.length === 1 ? form.where : '' })),
-            ...(many.value ? { dir: form.target } : { file: form.target }),
+            ...(toFolder.value ? { dir: form.target } : { file: form.target }),
           }),
     })
     emit('close')
@@ -120,6 +123,9 @@ function setAllShown(on: boolean) {
       <label class="check"><input v-model="form.header" type="checkbox" /> {{ t('Cabeçalho') }}</label>
       <label class="check" :title="t('Faz o Excel reconhecer acentos')"><input v-model="form.bom" type="checkbox" /> BOM UTF-8 (Excel)</label>
     </div>
+    <p v-if="form.format === 'xlsx'" class="xl-note muted small">
+      {{ many ? t('Um arquivo, uma aba por tabela.') : '' }} {{ t('Números, datas e textos com o tipo certo (zeros à esquerda ficam); cabeçalho fixo, com filtro.') }}
+    </p>
     <div v-if="form.format === 'sql' && isQuery" class="field">
       <label>{{ t('Tabela nos INSERTs') }}</label>
       <input v-model="form.sqlTable" class="input mono" />
@@ -153,9 +159,9 @@ function setAllShown(on: boolean) {
     </template>
 
     <div class="field">
-      <label>{{ many ? t('Pasta de destino') : t('Arquivo de destino') }}</label>
+      <label>{{ toFolder ? t('Pasta de destino') : t('Arquivo de destino') }}</label>
       <div class="row">
-        <input class="input mono" :value="form.target" readonly :placeholder="many ? t('Um arquivo por tabela nesta pasta…') : t('Escolha onde salvar…')" @click="chooseTarget" />
+        <input class="input mono" :value="form.target" readonly :placeholder="toFolder ? t('Um arquivo por tabela nesta pasta…') : t('Escolha onde salvar…')" @click="chooseTarget" />
         <button class="btn" @click="chooseTarget"><Icon name="folder" :size="13" /> {{ t('Escolher…') }}</button>
       </div>
     </div>
@@ -170,6 +176,7 @@ function setAllShown(on: boolean) {
 
 <style scoped>
 .field { margin-bottom: 14px; }
+.xl-note { margin: -4px 0 14px; }
 .field > label { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; color: var(--fg-2); font-size: 12px; font-weight: 600; }
 .count { color: var(--fg-4); font-weight: 400; }
 .row { display: flex; gap: 8px; }

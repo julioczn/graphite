@@ -573,7 +573,11 @@ function finishJob(job: Job) {
   if (job.state === 'cancelled') return toast(t('{title}: cancelado', { title: job.title }), 'info')
   const r = job.result
   if (job.kind === 'backup') toast(`${t('Backup concluído')} · ${t('{n} linha|{n} linhas', { n: r.rows })} · ${formatBytes(r.size)}`, 'success', 8000, show(r.file))
-  if (job.kind === 'export') toast(`${t('Exportação concluída')} · ${t('{n} linha|{n} linhas', { n: r.rows })}`, 'success', 8000, show(r.file || r.files[0]))
+  if (job.kind === 'export') {
+    toast(`${t('Exportação concluída')} · ${t('{n} linha|{n} linhas', { n: r.rows })}`, 'success', 8000, show(r.file || r.files[0]))
+    // What the format couldn't hold as is (Excel's limits).
+    for (const note of r.notes || []) toast(note, 'info', 12000)
+  }
   if (job.kind === 'import') {
     toast(`${t('Importação concluída')} · ${t('{n} linha|{n} linhas', { n: r.rows })}${r.errors?.length ? ` · ${t('{n} erro|{n} erros', { n: r.errors.length })}` : ''}`, r.errors?.length ? 'error' : 'success', 8000)
     const s = sessionBySId(jobSession.get(job.id))

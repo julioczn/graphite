@@ -44,7 +44,9 @@
   savepoint, então um erro não derruba a transação).
 - **Diagrama ER** com layout automático, relações inferidas, busca, modo "só chaves" e exportação SVG/PNG.
 - **Backup e restore** em `.sql` / `.sql.gz` sem `pg_dump` nem `mysqldump`, em streaming, com progresso e cancelamento.
-- **Exportar** tabelas ou o resultado completo de uma consulta em CSV, JSON, JSON Lines ou `INSERT`s, sem limite de linhas.
+- **Exportar** tabelas ou o resultado completo de uma consulta em Excel (`.xlsx`), CSV, JSON, JSON Lines ou `INSERT`s, sem limite
+  de linhas. No Excel cada valor mantém o tipo (números, datas, textos com zeros à esquerda), uma aba por tabela, com cabeçalho
+  fixo e filtro.
 - **Importar** CSV, TSV, JSON, JSON Lines ou Excel (`.xlsx`) para uma tabela, existente ou criada a partir do arquivo:
   mapeamento de colunas, vírgula decimal e datas dia/mês detectadas, vazio como NULL, tudo-ou-nada ou pulando as
   linhas com erro.

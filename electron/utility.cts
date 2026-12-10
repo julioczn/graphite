@@ -13,6 +13,7 @@ import type { Job } from "./lib/jobs.cts";
 import { backup } from "./lib/dump.cts";
 import { restore } from "./lib/restore.cts";
 import { exportData } from "./lib/exporter.cts";
+import { XlsxWriter } from "./lib/xlsx.cts";
 import * as aiquery from "./lib/aiquery.cts";
 import * as objects from "./lib/objects.cts";
 import * as admin from "./lib/admin.cts";
@@ -639,6 +640,20 @@ const handlers: Record<string, Handler> = {
         ),
       ),
     );
+  },
+
+  // The rows on screen (a query result) as an Excel file.
+  "export/rows": async ({ file, fields, rows, name }) => {
+    const x = new XlsxWriter(file);
+    try {
+      await x.sheet(name || "Sheet1", fields);
+      await x.rows(rows);
+      await x.close();
+    } catch (e) {
+      await x.abort().catch(() => {});
+      throw e;
+    }
+    return { file, rows: rows.length };
   },
 
   "export/start": async (args, { port }) => {

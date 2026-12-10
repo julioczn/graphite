@@ -5,6 +5,14 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Export to Excel (`.xlsx`).** Tables, a whole query result or the rows on screen, with no new dependency and no row
+  limit (streamed; past Excel's 1,048,576 rows a sheet carries on in the next one). Each value keeps its type: numbers,
+  booleans, dates and date-times as Excel dates, exact decimals as numbers, and text as text, so codes with leading
+  zeros stay intact. Several tables go to one workbook, one sheet each, with a bold frozen header and filters.
+- **Query results: one Export menu** (Excel, CSV, JSON, or every row again without the row limit) in place of the
+  separate buttons.
+
 ## [0.19.1] - 2026-12-06
 
 ### Changed

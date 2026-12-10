@@ -44,7 +44,9 @@
   doesn't abort the transaction).
 - **ER diagram** with automatic layout, inferred relations, search, keys-only mode and SVG/PNG export.
 - **Backup and restore** in `.sql` / `.sql.gz` without `pg_dump` or `mysqldump`, streamed, with progress and cancel.
-- **Export** tables or full query results to CSV, JSON, JSON Lines or SQL `INSERT`s, with no row limit.
+- **Export** tables or full query results to Excel (`.xlsx`), CSV, JSON, JSON Lines or SQL `INSERT`s, with no row limit.
+  Excel files keep each value's type (numbers, dates, text with its leading zeros), one sheet per table, with a frozen
+  header and filters.
 - **Import** CSV, TSV, JSON, JSON Lines or Excel (`.xlsx`) into a table, existing or created from the file: column
   mapping, decimal comma and day/month dates detected, empty-as-NULL, all-or-nothing or skipping bad rows.
 - **Copy between connections**: tables or a query result from one open connection to another, across engines
