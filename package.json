@@ -58,7 +58,7 @@
     "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-vue": "^5.2.4",
     "codemirror": "^6.0.2",
-    "concurrently": "^9.2.5",
+    "concurrently": "^10.1.0",
     "electron": "^45.3.3",
     "electron-builder": "^26.18.0",
     "sql-formatter": "^15.10.0",
