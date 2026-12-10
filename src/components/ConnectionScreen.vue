@@ -57,7 +57,12 @@ const GROUPS = computed(() => [
   { label: t('Nuvem'), families: ['snowflake', 'bigquery'] },
   { label: t('Não relacionais'), families: ['mongo', 'redis', 'cql', 'partiql', 'surql'] },
   { label: t('SQLite e LibSQL'), family: 'sqlite' },
-].map((g) => ({ ...g, engines: ENGINES.filter((e) => (g.families || [g.family]).includes(e.family)) })))
+  { label: t('Arquivos de dados'), ids: ['files'] },
+].map((g) => ({
+  ...g,
+  // (the files engine runs on DuckDB but has its own group)
+  engines: ENGINES.filter((e) => (g.ids ? g.ids.includes(e.id) : (g.families || [g.family]).includes(e.family) && e.id !== 'files')),
+})))
 
 const saved = ref<SavedConn[]>([])
 const selectedId = ref<number | null>(null)
@@ -85,6 +90,8 @@ function blankSsh(): SshForm {
 
 const current = computed(() => engine(form.type))
 const isSqlite = computed(() => current.value.fields === 'file')
+// A file or a folder of data files (CSV, Excel…), always read-only.
+const isFiles = computed(() => current.value.id === 'files')
 const isUrl = computed(() => current.value.fields === 'url')
 // Engines with their own form (Snowflake, BigQuery): engine.form lists the
 // inputs; a 'secret' one is stored encrypted as the password.
@@ -170,7 +177,7 @@ function config() {
     c.ssh = { host: s.host.trim(), port: Number(s.port) || 22, user: s.user.trim(), auth: s.auth, secret: s.auth === 'agent' ? '' : s.secret }
     if (s.auth === 'key' && s.keyFile.trim()) c.ssh.keyFile = s.keyFile.trim()
   }
-  if (isSqlite.value) Object.assign(c, { file: form.file, readOnly: form.readOnly })
+  if (isSqlite.value) Object.assign(c, { file: form.file, readOnly: isFiles.value || form.readOnly })
   // The URL engines' auth token travels (and is stored encrypted) as the password.
   else if (isUrl.value) Object.assign(c, { url: form.url.trim(), password: form.password })
   else if (isCustom.value) {
@@ -258,10 +265,15 @@ async function browseExtra(f: FormInput) {
 async function browse() {
   const e = current.value
   const file = await bridge.openFile({
-    create: true,
+    create: !isFiles.value,
     filters: [{ name: e.label, extensions: e.exts || ['db'] }, { name: t('Todos os arquivos'), extensions: ['*'] }],
   })
   if (file) form.file = file
+}
+
+async function browseFolder() {
+  const dir = await bridge.choosePath({ mode: 'folder', title: t('Pasta com os arquivos de dados') })
+  if (dir) form.file = dir
 }
 
 async function run(kind: string, fn: () => Promise<void>) {
@@ -443,13 +455,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
 
           <template v-if="isSqlite">
             <div class="field span-2">
-              <label for="f-file">{{ t('Arquivo') }}</label>
+              <label for="f-file">{{ isFiles ? t('Arquivo ou pasta') : t('Arquivo') }}</label>
               <div class="row">
-                <input id="f-file" v-model="form.file" class="input mono" :placeholder="t('/caminho/para/banco.sqlite')" />
-                <button type="button" class="btn" @click="browse"><Icon name="folder" :size="14" /> {{ t('Procurar') }}</button>
+                <input id="f-file" v-model="form.file" class="input mono" :placeholder="isFiles ? t('/caminho/para/vendas.csv ou uma pasta') : t('/caminho/para/banco.sqlite')" />
+                <button type="button" class="btn" @click="browse"><Icon name="file" :size="14" /> {{ isFiles ? t('Arquivo…') : t('Procurar') }}</button>
+                <button v-if="isFiles" type="button" class="btn" @click="browseFolder"><Icon name="folder" :size="14" /> {{ t('Pasta…') }}</button>
               </div>
+              <div v-if="isFiles" class="hint">{{ t('CSV, TSV, Excel (.xlsx), Parquet e JSON, consultados com SQL. Numa pasta, cada arquivo vira uma tabela (numa planilha, cada aba). Os arquivos nunca são alterados.') }}</div>
             </div>
-            <label class="check span-2"><input v-model="form.readOnly" type="checkbox" /> {{ t('Abrir somente leitura') }}</label>
+            <label v-if="!isFiles" class="check span-2"><input v-model="form.readOnly" type="checkbox" /> {{ t('Abrir somente leitura') }}</label>
           </template>
 
           <template v-else-if="isCustom">

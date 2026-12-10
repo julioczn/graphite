@@ -47,6 +47,10 @@
 - **Exportar** tabelas ou o resultado completo de uma consulta em Excel (`.xlsx`), CSV, JSON, JSON Lines ou `INSERT`s, sem limite
   de linhas. No Excel cada valor mantém o tipo (números, datas, textos com zeros à esquerda), uma aba por tabela, com cabeçalho
   fixo e filtro.
+- **Consultar arquivos de dados com SQL**: abra um CSV, TSV, Excel, Parquet ou JSON, ou uma pasta inteira deles, como
+  conexão. Cada arquivo (cada aba, numa planilha) vira uma tabela para fazer JOIN, filtrar, exportar ou copiar para um
+  banco de verdade; o CSV é lido no lugar, então a consulta sempre vê o arquivo como ele está. Vírgula decimal,
+  separador `;` e arquivos em Latin-1 são reconhecidos, e os arquivos nunca são alterados.
 - **Importar** CSV, TSV, JSON, JSON Lines ou Excel (`.xlsx`) para uma tabela, existente ou criada a partir do arquivo:
   mapeamento de colunas, vírgula decimal e datas dia/mês detectadas, vazio como NULL, tudo-ou-nada ou pulando as
   linhas com erro.
@@ -104,6 +108,7 @@
 | CockroachDB | ✅ | Sem o backup do Graphite (use o `BACKUP` do próprio CockroachDB) |
 | GreengageDB | ✅ | |
 | LibSQL / Turso | ✅ | URL remota + token; sem modo de transação manual |
+| Arquivos de dados (CSV, TSV, Excel, Parquet, JSON) | ✅ | Um arquivo ou uma pasta, somente leitura: cada arquivo vira uma tabela (cada aba, numa planilha); consultados por um DuckDB em memória |
 | SQL Server / Azure SQL | ✅ | Decimais largos em consultas livres perdem precisão (limitação do driver); use `CAST` |
 | Oracle Database | ✅ | Modo Thin (sem Instant Client); "banco" = nome do serviço |
 | ClickHouse | ✅ | HTTP; sem transações (grade somente leitura); a AI lê com `readonly=1` |

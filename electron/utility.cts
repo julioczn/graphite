@@ -106,6 +106,7 @@ const DRIVERS: Record<string, () => DriverClass> = {
   cql: () => require("./drivers/cassandra.cjs") as DriverClass,
   partiql: () => require("./drivers/dynamodb.cjs") as DriverClass,
   surql: () => require("./drivers/surrealdb.cjs") as DriverClass,
+  files: () => require("./drivers/files.cjs") as DriverClass,
 };
 // Rows a query result carries back to the window (the renderer picks the
 // limit, see ROW_LIMITS in src/lib/store.js); the rest is only counted.
