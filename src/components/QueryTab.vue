@@ -159,6 +159,22 @@ function openMenu(e: MouseEvent) {
     ],
   }
 }
+// The rows on screen in a format, or every row again through the export dialog.
+function openExportMenu(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const res = result.value
+  if (res?.kind !== 'rows') return
+  menu.value = {
+    x: r.left, y: r.bottom + 4,
+    items: [
+      { label: 'Excel (.xlsx)', icon: 'table', run: () => exportRows(res.fields, res.rows, 'xlsx', tab.title) },
+      { label: 'CSV', icon: 'file', run: () => exportRows(res.fields, res.rows, 'csv', tab.title) },
+      { label: 'JSON', icon: 'code', run: () => exportRows(res.fields, res.rows, 'json', tab.title) },
+      canExportAll.value && { sep: true },
+      canExportAll.value && { label: t('Todas as linhas…'), icon: 'export', hint: t('sem o limite de {limit}', { limit: store.rowLimit }), run: () => (sess.dialog = { type: 'export', props: { query: res.sql, name: tab.title } }) },
+    ],
+  }
+}
 const current = ref(0)
 const running = ref(false)
 const ranAt = ref<Date | null>(null)
@@ -458,15 +474,8 @@ function label(r: QueryResult, i: number) {
           <button :class="{ on: view === 'grid' }" :title="t('Tabela')" @click="view = 'grid'"><Icon name="table" :size="12" /></button>
           <button :class="{ on: view === 'chart' }" :title="t('Gráfico')" @click="view = 'chart'"><Icon name="chart" :size="12" /></button>
         </div>
-        <button class="btn ghost sm" :title="t('Exportar CSV')" @click="exportRows(result.fields, result.rows, 'csv', tab.title)">
-          <Icon name="download" :size="13" /> CSV
-        </button>
-        <button class="btn ghost sm" :title="t('Exportar JSON')" @click="exportRows(result.fields, result.rows, 'json', tab.title)">
-          JSON
-        </button>
-        <button v-if="canExportAll" class="btn ghost sm" :title="t('Executa a consulta de novo e exporta todas as linhas (sem o limite de {limit})', { limit: store.rowLimit })"
-                @click="sess.dialog = { type: 'export', props: { query: result.sql, name: tab.title } }">
-          <Icon name="export" :size="13" /> {{ t('Tudo…') }}
+        <button class="btn ghost sm" :title="t('Exportar o resultado')" @click="openExportMenu">
+          <Icon name="download" :size="13" /> {{ t('Exportar') }}
         </button>
       </template>
     </div>

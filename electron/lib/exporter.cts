@@ -1,10 +1,11 @@
-// Export whole tables or a whole query result to CSV / JSON / JSON Lines / SQL.
+// Export whole tables or a whole query result to CSV / JSON / JSON Lines / SQL / Excel.
 // Rows are streamed from a cursor, so there is no row limit and memory stays flat.
 import path from 'node:path'
 import fs from 'node:fs'
 import { createWriter, writeRows } from './dump.cts'
 import type { Job, Writer } from './dump.cts'
 import { t } from '../../shared/i18n.mts'
+import { XlsxWriter } from './xlsx.cts'
 import type { Driver, RowsResult } from '../drivers/types.cts'
 
 // opts.tables entries.
@@ -36,6 +37,8 @@ export interface ExportResult {
   rows: number
   dir: string | null
   file: string | null
+  /** What the file couldn't hold as is (Excel's limits). */
+  notes?: string[]
 }
 
 type Format = CsvOptions & { format: string }
@@ -52,7 +55,7 @@ interface Source {
 // Drivers that list a table's columns themselves (see exportData).
 type ExportDriver = Driver & { selectList?(table: string, schema?: string | null): Promise<string> }
 
-const EXT: Record<string, string> = { csv: 'csv', json: 'json', jsonl: 'jsonl', sql: 'sql' }
+const EXT: Record<string, string> = { csv: 'csv', json: 'json', jsonl: 'jsonl', sql: 'sql', xlsx: 'xlsx' }
 
 // Driver values -> something JSON can carry without losing information.
 function plain(v: unknown): unknown {
@@ -108,6 +111,36 @@ async function writeOne(d: Driver, out: Writer, job: Job, source: Source, o: For
   if (o.format === 'json') await out.write(first ? ']\n' : '\n]\n')
 }
 
+// Excel: one workbook, one sheet per source (a sheet past Excel's row limit
+// carries on in the next one).
+async function writeXlsx(d: Driver, job: Job, sources: Source[], file: string): Promise<ExportResult> {
+  const x = new XlsxWriter(file)
+  try {
+    for (const src of sources) {
+      job.table(src.name)
+      let started = false
+      const rows = src.iter ? src.iter() : d.stream(src.sql, { batch: 1000, raw: true })
+      for await (const batch of rows) {
+        job.check()
+        if (!started) await x.sheet(src.name, batch.fields)
+        started = true
+        await x.rows(batch.rows as unknown[][])
+        job.rows(batch.rows.length)
+      }
+      if (!started) await x.sheet(src.name, [])
+    }
+    const sheets = await x.close()
+    const notes: string[] = []
+    if (sheets.length > sources.length) notes.push(t('Mais de 1.048.576 linhas: uma aba do Excel não comporta tudo, o resto continua nas abas seguintes.'))
+    if (x.cut.n) notes.push(t('{n} texto passou de 32.767 caracteres (o máximo de uma célula do Excel) e foi cortado.|{n} textos passaram de 32.767 caracteres (o máximo de uma célula do Excel) e foram cortados.', { n: x.cut.n }))
+    if (x.droppedColumns) notes.push(t('{n} coluna além da 16.384ª ficou de fora (limite do Excel).|{n} colunas além da 16.384ª ficaram de fora (limite do Excel).', { n: x.droppedColumns }))
+    return { files: [file], rows: job.totalRows, dir: null, file, ...(notes.length && { notes }) }
+  } catch (e) {
+    await x.abort().catch(() => {})
+    throw e
+  }
+}
+
 // opts: { format, file | dir, tables: [{ name, schema, where }] | query, sqlTable,
 //         csv: { delimiter, header, nullAs, bom } }
 async function exportData(d: ExportDriver, opts: ExportOptions, job: Job): Promise<ExportResult> {
@@ -126,8 +159,13 @@ async function exportData(d: ExportDriver, opts: ExportOptions, job: Job): Promi
       name: t.name,
       sql: `select ${t.cols} from ${d.qualified(t.name, t.schema)}${t.where?.trim() ? ` where ${t.where}` : ''}`,
       target: d.qualified(t.name, d.dialect === 'postgres' ? t.schema : null),
-      file: opts.tables!.length === 1 && opts.file ? opts.file : path.join(opts.dir!, `${t.name}.${EXT[o.format]}`),
+      // (Excel: every table goes to the one workbook)
+      file: (opts.tables!.length === 1 || o.format === 'xlsx') && opts.file ? opts.file : path.join(opts.dir!, `${t.name}.${EXT[o.format]}`),
     }))
+  if (o.format === 'xlsx') {
+    job.plan(sources, {})
+    return writeXlsx(d, job, sources, opts.file!)
+  }
   if (opts.dir) await fs.promises.mkdir(opts.dir, { recursive: true })
   job.plan(sources, {})
 
