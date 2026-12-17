@@ -5,6 +5,10 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Security
+- Updated the SQL Server (`tedious` 20.6.0) and MongoDB (`mongodb` 7.10.1) drivers and `cross-spawn` (7.1.2), which had
+  published vulnerabilities.
+
 ## [0.21.1] - 2026-12-16
 
 ### Fixed
