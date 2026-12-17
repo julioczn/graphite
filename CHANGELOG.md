@@ -5,6 +5,10 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Shortcut profiles: DBeaver, MySQL Workbench, DataGrip and SQL Server Management Studio.** Pick one at the top of the
+  keyboard shortcuts list to use the keys you already know. Graphite's own stay the default.
+
 ## [0.21.2] - 2026-12-17
 
 ### Changed

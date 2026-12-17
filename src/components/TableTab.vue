@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import type { PropType } from 'vue'
 import { call } from '../lib/api'
-import { toast, newQueryTab, selectSql, caps, useSession } from '../lib/store'
+import { store, toast, newQueryTab, selectSql, caps, useSession, isFocused } from '../lib/store'
 import type { TableTab as TableTabState, TxState } from '../lib/store'
 import { engineOf } from '../../shared/engines.mts'
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'
 import { key } from '../lib/keys'
+import { actionFor, withHint } from '../lib/keymaps'
 import { condition, qualifiedName } from '../lib/sqlText'
 import ResultGrid from './ResultGrid.vue'
 import StructureView from './StructureView.vue'
@@ -195,6 +196,15 @@ function refresh() {
   if (guardPending()) loadPage()
 }
 
+// A key some shortcut profiles have (F5). Not while a cell is being edited.
+function onKey(e: KeyboardEvent) {
+  if (!props.active || !isFocused(sess) || store.picker || actionFor(e, 'table') !== 'refresh') return
+  e.preventDefault()
+  if (tab.view === 'data' && !loading.value && !(e.target as HTMLElement).closest?.('.cell-input')) refresh()
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+
 function onEdit(r: number, c: number, value: unknown) {
   const k = `${r}:${c}`
   const next = { ...edits.value }
@@ -267,7 +277,7 @@ function openSql() {
       </form>
       <span v-show="tab.view !== 'data'" class="grow" />
 
-      <button class="btn ghost icon sm" :title="t('Recarregar')" @click="refresh"><Icon name="refresh" :size="14" /></button>
+      <button class="btn ghost icon sm" :title="withHint(t('Recarregar'), 'refresh')" @click="refresh"><Icon name="refresh" :size="14" /></button>
       <button class="btn ghost icon sm" :title="t('Abrir como consulta')" @click="openSql"><Icon name="code" :size="14" /></button>
       <button class="btn ghost sm" :title="t('Exportar a tabela inteira (respeita o filtro WHERE)')"
               @click="sess.dialog = { type: 'export', props: { tables: [{ name: tab.table, schema: tab.schema }], where } }"><Icon name="export" :size="13" /> {{ t('Exportar') }}</button>

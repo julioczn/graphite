@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import type { PropType } from 'vue'
-import { store, closeConnection, reconnect, sessionLabel, closeTab, newQueryTab, provideSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
+import { store, commit, rollback, closeConnection, reconnect, sessionLabel, closeTab, newQueryTab, provideSession, isFocused, setRowLimit, ROW_LIMITS } from '../lib/store'
 import type { Session, Tab } from '../lib/store'
 import { t, i18n } from '../lib/i18n'
 import Icon from './Icon.vue'
 import SyncStatus from './SyncStatus.vue'
-import { key, shortcut } from '../lib/keys'
+import { shortcut } from '../lib/keys'
+import { actionFor, combos, keyHint } from '../lib/keymaps'
 import EntitySidebar from './EntitySidebar.vue'
 import HistoryPanel from './HistoryPanel.vue'
 import SavedPanel from './SavedPanel.vue'
@@ -71,19 +72,22 @@ function startResize(e: MouseEvent) {
 
 // Shortcuts act on the focused pane only, and not under the connection screen.
 function onKey(e: KeyboardEvent) {
-  const mod = e.ctrlKey || e.metaKey
-  if (!mod || !focused.value || store.picker) return
-  const k = e.key.toLowerCase()
-  if (k === 't' && !e.shiftKey) { e.preventDefault(); newQueryTab(sess) }
-  else if (k === 'w') { e.preventDefault(); if (sess.activeTabId) closeTab(sess, sess.activeTabId) }
-  else if (k === 'p' || (k === 'k' && !e.shiftKey)) { e.preventDefault(); sess.quickSearch = true }
-  else if (k === 'b') { e.preventDefault(); togglePanel(sess.sidebarPanel ? sess.sidebarPanel : 'entities') }
-  else if (e.key === 'Tab' && !e.altKey) {
-    e.preventDefault()
+  if (!focused.value || store.picker) return
+  const action = actionFor(e, 'app')
+  if (!action) return
+  e.preventDefault()
+  if (action === 'newQuery') newQueryTab(sess)
+  else if (action === 'closeTab') { if (sess.activeTabId) closeTab(sess, sess.activeTabId) }
+  else if (action === 'quickSearch') sess.quickSearch = true
+  else if (action === 'toggleSidebar') togglePanel(sess.sidebarPanel ? sess.sidebarPanel : 'entities')
+  else if (action === 'nextTab' || action === 'prevTab') {
     const i = sess.tabs.findIndex((t) => t.id === sess.activeTabId)
     const n = sess.tabs.length
-    if (n) sess.activeTabId = sess.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id
+    if (n) sess.activeTabId = sess.tabs[(i + (action === 'prevTab' ? n - 1 : 1)) % n].id
   }
+  // Errors are shown by the store.
+  else if (action === 'commit' && sess.tx.open) commit(sess).catch(() => {})
+  else if (action === 'rollback' && sess.tx.open) rollback(sess).catch(() => {})
 }
 
 function onTabMouse(e: MouseEvent, tab: Tab) {
@@ -109,7 +113,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </button>
         <UpdateButton compact />
         <LanguageMenu compact />
-        <button class="act" :title="t('Busca rápida ({key})', { key: shortcut('mod', 'p') })" @click="sess.quickSearch = true"><Icon name="search" :size="18" /></button>
+        <button class="act" :title="t('Busca rápida ({key})', { key: keyHint('quickSearch') })" @click="sess.quickSearch = true"><Icon name="search" :size="18" /></button>
         <button class="act" :title="t('Atalhos de teclado ({key})', { key: shortcut('mod', 'shift', '?') })" @click="store.shortcuts = true"><Icon name="keyboard" :size="18" /></button>
         <button class="act" :title="t('Desconectar')" @click="closeConnection(sess)"><Icon name="power" :size="18" /></button>
       </nav>
@@ -135,9 +139,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <Icon :name="TAB_ICON[tab.type] || ('kind' in tab && tab.kind === 'view' ? 'view' : 'table')" :size="14" />
             <span class="tab-title">{{ tab.title }}</span>
             <span v-if="'dirty' in tab && tab.dirty" class="dot" />
-            <button class="tab-x" :title="t('Fechar ({key})', { key: shortcut('mod', 'w') })" @click.stop="closeTab(sess, tab.id)"><Icon name="close" :size="12" /></button>
+            <button class="tab-x" :title="t('Fechar ({key})', { key: keyHint('closeTab') })" @click.stop="closeTab(sess, tab.id)"><Icon name="close" :size="12" /></button>
           </div>
-          <button class="tab-new" :title="t('Nova consulta ({key})', { key: shortcut('mod', 't') })" @click="newQueryTab(sess)"><Icon name="plus" :size="15" /></button>
+          <button class="tab-new" :title="t('Nova consulta ({key})', { key: keyHint('newQuery') })" @click="newQueryTab(sess)"><Icon name="plus" :size="15" /></button>
         </div>
 
         <div class="panes">
@@ -153,8 +157,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <Icon name="code" :size="28" />
             <div>{{ t('Nenhuma aba aberta') }}</div>
             <div class="hints">
-              <span><span class="kbd">{{ key('mod') }}</span> <span class="kbd">T</span> {{ t('nova consulta') }}</span>
-              <span><span class="kbd">{{ key('mod') }}</span> <span class="kbd">P</span> {{ t('busca rápida') }}</span>
+              <span><template v-for="k in combos('newQuery')[0]" :key="k"><span class="kbd">{{ k }}</span>{{ ' ' }}</template>{{ t('nova consulta') }}</span>
+              <span><template v-for="k in combos('quickSearch')[0]" :key="k"><span class="kbd">{{ k }}</span>{{ ' ' }}</template>{{ t('busca rápida') }}</span>
             </div>
           </div>
         </div>

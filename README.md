@@ -79,6 +79,8 @@
   history** of each query tab with a diff and restore.
 - History per connection, saved queries, quick search (`⌘/Ctrl+P`), tabs, and the full list of keyboard shortcuts
   (`⌘/Ctrl+Shift+/` or the keyboard button).
+- **Shortcut profiles**: coming from **DBeaver**, **MySQL Workbench**, **DataGrip** or **SQL Server Management
+  Studio**? Pick yours at the top of the shortcuts list and keep the keys you already know. Graphite's are the default.
 - **English, Português (Brasil) and Español**: follows the system language, switch any time from the globe icon.
 
 <details>

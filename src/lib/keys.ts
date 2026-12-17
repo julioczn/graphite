@@ -2,6 +2,7 @@
 // Ctrl or Cmd everywhere; this only changes what the UI shows.
 // (navigator.userAgentData: Chromium only, not in TypeScript's DOM types yet)
 export const isMac = /mac|iphone|ipad/i.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent)
+export const isWindows = !isMac && /win/i.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent)
 
 const LABELS: Record<string, string> = isMac
   ? { mod: '⌘', shift: '⇧', enter: '↩', del: '⌫', alt: '⌥', ctrl: '⌃' }
