@@ -5,6 +5,11 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-17
+
+### Changed
+- Updated Electron (45.7.0), Vue (3.5.47) and the SQL editor (CodeMirror).
+
 ### Security
 - Updated the SQL Server (`tedious` 20.6.0) and MongoDB (`mongodb` 7.10.1) drivers and `cross-spawn` (7.1.2), which had
   published vulnerabilities.
@@ -398,7 +403,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/julioczn/graphite/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/julioczn/graphite/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/julioczn/graphite/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/julioczn/graphite/compare/v0.19.1...v0.20.0
