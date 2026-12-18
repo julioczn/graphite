@@ -5,20 +5,25 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, placeholder, Decoration, ViewPlugin,
 } from '@codemirror/view'
-import type { DecorationSet, ViewUpdate } from '@codemirror/view'
+import type { Command, DecorationSet, KeyBinding, ViewUpdate } from '@codemirror/view'
 import { EditorState, EditorSelection, Compartment, Prec, RangeSetBuilder } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { linter, lintGutter } from '@codemirror/lint'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import {
+  defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, lineComment, lineUncomment, deleteLine,
+  moveLineUp, moveLineDown, copyLineUp, copyLineDown, redo, selectParentSyntax,
+} from '@codemirror/commands'
 import { sql, schemaCompletionSource, PostgreSQL, MySQL, SQLite, MSSQL, PLSQL } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { syntaxHighlighting, syntaxTree, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language'
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, insertBracket, snippet, snippetCompletion } from '@codemirror/autocomplete'
 import type { CompletionContext } from '@codemirror/autocomplete'
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { searchKeymap, highlightSelectionMatches, openSearchPanel, findNext, selectNextOccurrence } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
 import { splitStatements } from '../../shared/sql.mts'
-import { shortcut } from '../lib/keys'
+import { isMac } from '../lib/keys'
+import { ACTIONS, actionIds, bindings, currentAction, keyHint } from '../lib/keymaps'
+import type { ActionId } from '../lib/keymaps'
 import { snippetsFor, plain } from '../lib/snippets'
 import { withTableAliases } from '../lib/sqlAlias'
 import { activeWorkspace } from '../lib/workspaces'
@@ -33,7 +38,7 @@ const props = defineProps({
   schema: Object as PropType<SchemaMap>,
   readOnly: Boolean,
 })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; run: []; runCurrent: []; save: []; explain: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; run: []; runCurrent: []; runHere: []; save: []; explain: [] }>()
 
 const host = ref<HTMLElement | null>(null)
 let view: EditorView | undefined
@@ -42,6 +47,8 @@ const placeholderConf = new Compartment()
 const vimConf = new Compartment()
 const lintConf = new Compartment()
 const highlightConf = new Compartment()
+const mainKeysConf = new Compartment()
+const profileKeysConf = new Compartment()
 
 // Lint hints (lib/sqlTools.js): whole-table writes, = NULL, unknown tables…
 function lintExt(): Extension {
@@ -82,6 +89,59 @@ function formatDoc() {
   view.dispatch({ changes: { from, to, insert: r.text }, selection: { anchor: from + r.text.length } })
   return r
 }
+
+// To the start of the next statement, or of this one and then the previous.
+function goToStatement(v: EditorView, dir: 1 | -1) {
+  const doc = v.state.doc.toString()
+  const head = v.state.selection.main.head
+  const starts = splitStatements(doc, props.dialect).map((p) => p.start + Math.max(0, doc.slice(p.start, p.end).search(/\S/)))
+  const pos = dir > 0 ? starts.find((s) => s > head) : starts.findLast((s) => s < head)
+  if (pos !== undefined) v.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+  return true
+}
+
+// Option types a character on the Mac (US layout), and CodeMirror sees that one.
+const OPTION_CHARS: Record<string, string> = { 'Alt-x': 'Alt-≈', 'Shift-Alt-t': 'Shift-Alt-ˇ' }
+const bind = (keys: string[], run: Command): KeyBinding[] =>
+  keys.flatMap((k) => (isMac && OPTION_CHARS[k] ? [k, OPTION_CHARS[k]] : [k])).map((key) => ({ key, run }))
+
+const MAIN: { [A in ActionId]?: Command } = {
+  run: () => (emit('run'), true),
+  runCurrent: () => (emit('runCurrent'), true),
+  runHere: () => (emit('runHere'), true),
+  save: () => (emit('save'), true),
+  rename: renameSymbol,
+  format: () => (formatDoc(), true),
+  explain: () => (emit('explain'), true),
+}
+const mainKeys = () => Prec.highest(keymap.of(
+  Object.entries(MAIN).flatMap(([a, run]) => bind(bindings.value[a as ActionId].shown, run)),
+))
+
+// Only what the shortcut profile moves: the rest is in CodeMirror's keymaps.
+// After Vim, which keeps its own keys.
+const MOVED: { [A in ActionId]?: Command } = {
+  comment: toggleComment,
+  commentLines: lineComment,
+  uncommentLines: lineUncomment,
+  find: openSearchPanel,
+  findNext,
+  nextOccurrence: selectNextOccurrence,
+  moveLineUp,
+  moveLineDown,
+  duplicateLineUp: copyLineUp,
+  duplicateLineDown: copyLineDown,
+  redo,
+  deleteLine,
+  expandSelection: selectParentSyntax,
+  prevStatement: (v) => goToStatement(v, -1),
+  nextStatement: (v) => goToStatement(v, 1),
+}
+const profileKeys = () => keymap.of([
+  ...Object.entries(MOVED).flatMap(([a, run]) => bind(bindings.value[a as ActionId].own, run)),
+  // Handled by the window: here they just mustn't do anything else (Alt+←).
+  ...actionIds.filter((a) => ACTIONS[a].scope === 'app').flatMap((a) => bind(bindings.value[a].own, () => true)),
+])
 
 // ClickHouse has no dedicated CodeMirror dialect; MySQL's (backticks) is closest.
 const DIALECTS: Record<string, SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, trino: PostgreSQL, firebird: PostgreSQL, duckdb: PostgreSQL, snowflake: PostgreSQL, bigquery: MySQL, cql: PostgreSQL }
@@ -241,9 +301,11 @@ function snippetSource(dialect: string | undefined) {
 }
 
 function placeholderText() {
-  return placeholder(t('-- escreva SQL aqui.  {all} executa tudo (ou a seleção), {current} executa a instrução atual', {
-    all: shortcut('mod', 'enter'), current: shortcut('mod', 'shift', 'enter'),
-  }))
+  const all = keyHint('run')
+  const current = keyHint(currentAction.value)
+  return placeholder(all
+    ? t('-- escreva SQL aqui.  {all} executa tudo (ou a seleção), {current} executa a instrução atual', { all, current })
+    : t('-- escreva SQL aqui.  {current} executa a instrução atual', { current }))
 }
 
 function language() {
@@ -284,14 +346,8 @@ onMounted(() => {
         placeholderConf.of(placeholderText()),
         EditorState.readOnly.of(props.readOnly),
         theme,
-        Prec.highest(keymap.of([
-          { key: 'Mod-Enter', run: () => (emit('run'), true) },
-          { key: 'Mod-Shift-Enter', run: () => (emit('runCurrent'), true) },
-          { key: 'Mod-s', run: () => (emit('save'), true) },
-          { key: 'F2', run: renameSymbol },
-          { key: 'Shift-Alt-f', run: () => (formatDoc(), true) },
-          { key: 'Mod-e', run: () => (emit('explain'), true) },
-        ])),
+        mainKeysConf.of(mainKeys()),
+        profileKeysConf.of(profileKeys()),
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) emit('update:modelValue', u.state.doc.toString())
@@ -306,6 +362,9 @@ watch(() => [props.schema, props.dialect, activeWorkspace()?.snippets], () => {
 })
 watch(() => editorPrefs.lint, () => view?.dispatch({ effects: lintConf.reconfigure(lintExt()) }))
 watch(() => editorPrefs.color, () => view?.dispatch({ effects: highlightConf.reconfigure(highlightExt()) }))
+watch(bindings, () => view?.dispatch({
+  effects: [mainKeysConf.reconfigure(mainKeys()), profileKeysConf.reconfigure(profileKeys()), placeholderConf.reconfigure(placeholderText())],
+}))
 watch(() => editorPrefs.vim, async () => {
   const ext = await vimExt()
   view?.dispatch({ effects: vimConf.reconfigure(ext) })
@@ -374,6 +433,11 @@ defineExpose({
   textForRun() {
     const s = view!.state.selection.main
     return s.empty ? view!.state.doc.toString() : view!.state.sliceDoc(s.from, s.to)
+  },
+  // The selected text, '' when there is none.
+  selectedText() {
+    const s = view!.state.selection.main
+    return view!.state.sliceDoc(s.from, s.to)
   },
   currentStatement() {
     const doc = view!.state.doc.toString()

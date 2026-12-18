@@ -4,20 +4,25 @@
 import { ref, computed } from 'vue'
 import { store } from '../lib/store'
 import { t } from '../lib/i18n'
-import { key, isMac } from '../lib/keys'
+import { key } from '../lib/keys'
+import { combos, keymapPrefs, profiles } from '../lib/keymaps'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 
-// Each combo is a list of keys (shown as kbd); `or` lists alternatives.
-const groups = computed(() => [
+// Each combo is a list of keys (shown as kbd); `or` lists alternatives. Actions
+// the shortcut profile leaves without a key aren't listed.
+const all = computed(() => [
   {
     title: t('Geral'),
     items: [
-      { keys: [['mod', 'P'], ['mod', 'K']], label: t('Busca rápida: tabelas, views e consultas salvas') },
-      { keys: [['mod', 'T']], label: t('Nova consulta') },
-      { keys: [['mod', 'W']], label: t('Fechar a aba') },
-      { keys: [[isMac ? 'ctrl' : 'mod', 'Tab'], [isMac ? 'ctrl' : 'mod', 'shift', 'Tab']], label: t('Próxima / aba anterior') },
-      { keys: [['mod', 'B']], label: t('Mostrar ou esconder a barra lateral') },
+      { keys: combos('quickSearch'), label: t('Busca rápida: tabelas, views e consultas salvas') },
+      { keys: combos('newQuery'), label: t('Nova consulta') },
+      { keys: combos('closeTab'), label: t('Fechar a aba') },
+      { keys: [...combos('nextTab'), ...combos('prevTab')], label: t('Próxima / aba anterior') },
+      { keys: combos('toggleSidebar'), label: t('Mostrar ou esconder a barra lateral') },
+      { keys: combos('refresh'), label: t('Recarregar a tabela aberta') },
+      { keys: combos('commit'), label: t('Commit da transação aberta') },
+      { keys: combos('rollback'), label: t('Rollback da transação aberta') },
       { keys: [['mod', 'shift', '?']], label: t('Esta lista de atalhos') },
     ],
   },
@@ -33,20 +38,24 @@ const groups = computed(() => [
   {
     title: t('Editor SQL'),
     items: [
-      { keys: [['mod', 'enter']], label: t('Executar tudo, ou só a seleção') },
-      { keys: [['mod', 'shift', 'enter']], label: t('Executar a instrução sob o cursor') },
-      { keys: [['mod', 'S']], label: t('Salvar a consulta') },
-      { keys: [['mod', 'E']], label: t('Plano de execução da instrução atual') },
-      { keys: [['shift', 'alt', 'F']], label: t('Formatar SQL (a seleção ou o script)') },
-      { keys: [['F2']], label: t('Renomear: seleciona todos os usos do nome sob o cursor') },
+      { keys: combos('run'), label: t('Executar tudo, ou só a seleção') },
+      { keys: combos('runHere'), label: t('Executar a seleção, ou a instrução sob o cursor') },
+      { keys: combos('runCurrent'), label: t('Executar a instrução sob o cursor') },
+      { keys: combos('save'), label: t('Salvar a consulta') },
+      { keys: combos('explain'), label: t('Plano de execução da instrução atual') },
+      { keys: combos('format'), label: t('Formatar SQL (a seleção ou o script)') },
+      { keys: combos('rename'), label: t('Renomear: seleciona todos os usos do nome sob o cursor') },
       { keys: [['ctrl', 'Space']], label: t('Autocompletar tabelas, colunas e snippets') },
       { keys: [['Tab'], ['shift', 'Tab']], label: t('Snippet: próximo / campo anterior (Esc sai)') },
-      { keys: [['mod', '/']], label: t('Comentar / descomentar linhas') },
-      { keys: [['mod', 'F'], ['mod', 'G']], label: t('Localizar / próxima ocorrência') },
-      { keys: [['mod', 'D']], label: t('Selecionar a próxima ocorrência') },
-      { keys: [['alt', '↑'], ['alt', '↓']], label: t('Mover a linha') },
-      { keys: [['shift', 'alt', '↑'], ['shift', 'alt', '↓']], label: t('Duplicar a linha') },
-      { keys: [['mod', 'Z'], isMac ? ['mod', 'shift', 'Z'] : ['mod', 'Y']], label: t('Desfazer / refazer') },
+      { keys: [...combos('commentLines'), ...combos('uncommentLines'), ...combos('comment')], label: t('Comentar / descomentar linhas') },
+      { keys: [...combos('find'), ...combos('findNext')], label: t('Localizar / próxima ocorrência') },
+      { keys: combos('nextOccurrence'), label: t('Selecionar a próxima ocorrência') },
+      { keys: combos('expandSelection'), label: t('Expandir a seleção') },
+      { keys: [...combos('prevStatement'), ...combos('nextStatement')], label: t('Ir para a instrução anterior / próxima') },
+      { keys: [...combos('moveLineUp'), ...combos('moveLineDown')], label: t('Mover a linha') },
+      { keys: [...combos('duplicateLineUp'), ...combos('duplicateLineDown')], label: t('Duplicar a linha') },
+      { keys: combos('deleteLine'), label: t('Apagar a linha') },
+      { keys: [['mod', 'Z'], ...combos('redo')], label: t('Desfazer / refazer') },
     ],
   },
   {
@@ -75,6 +84,8 @@ const groups = computed(() => [
   },
 ])
 
+const groups = computed(() => all.value.map((g) => ({ ...g, items: g.items.filter((i) => i.keys.length) })))
+
 const q = ref('')
 const shown = computed(() => {
   const s = q.value.trim().toLowerCase()
@@ -88,6 +99,12 @@ const close = () => (store.shortcuts = false)
 
 <template>
   <Modal :title="t('Atalhos de teclado')" width="760px" @close="close">
+    <label class="profile">
+      {{ t('Perfil') }}
+      <select v-model="keymapPrefs.profile" class="input">
+        <option v-for="p in profiles" :key="p.id" :value="p.id">{{ p.name }}</option>
+      </select>
+    </label>
     <div class="find">
       <Icon name="search" :size="14" />
       <input v-model="q" class="input" :placeholder="t('Filtrar atalhos')" autofocus @keydown.esc.stop="q ? (q = '') : close()" />
@@ -111,6 +128,8 @@ const close = () => (store.shortcuts = false)
 </template>
 
 <style scoped>
+.profile { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--fg-3); font-size: 12px; }
+.profile .input { width: auto; }
 .find { position: relative; margin-bottom: 12px; }
 .find .icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--fg-4); }
 .find .input { width: 100%; padding-left: 30px; }

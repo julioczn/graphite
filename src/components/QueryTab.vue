@@ -5,7 +5,7 @@ import { store, toast, reconnect, refreshEntities, tableKey, caps, useSession, i
 import { t, i18n } from '../lib/i18n'
 import { exportRows } from '../lib/export'
 import Icon from './Icon.vue'
-import { key, shortcut } from '../lib/keys'
+import { key } from '../lib/keys'
 import SqlEditor from './SqlEditor.vue'
 import ResultGrid from './ResultGrid.vue'
 import TxControls from './TxControls.vue'
@@ -17,6 +17,7 @@ import LocalHistoryDialog from './LocalHistoryDialog.vue'
 import ContextMenu, { type Menu } from './ContextMenu.vue'
 import { unsafeWrites } from '../lib/sqlTools'
 import { editorPrefs } from '../lib/editorPrefs'
+import { combos, currentAction, keyHint, withHint } from '../lib/keymaps'
 import { activeId, touched } from '../lib/workspaces'
 
 // query/run's results (electron/utility.cts). The renderer adds the staged
@@ -149,10 +150,10 @@ function openMenu(e: MouseEvent) {
   menu.value = {
     x: r.left, y: r.bottom + 4,
     items: [
-      { label: t('Formatar SQL'), icon: 'format', hint: shortcut('shift', 'alt', 'f'), run: format },
-      canExplain.value && { label: t('Plano de execução'), icon: 'plan', hint: shortcut('mod', 'e'), run: () => explain(false) },
+      { label: t('Formatar SQL'), icon: 'format', hint: keyHint('format'), run: format },
+      canExplain.value && { label: t('Plano de execução'), icon: 'plan', hint: keyHint('explain'), run: () => explain(false) },
       canExplain.value && { label: t('Plano com tempos reais (ANALYZE)'), icon: 'plan', run: () => explain(true) },
-      { label: t('Renomear símbolo'), icon: 'edit', hint: 'F2', run: () => editor.value?.rename() },
+      { label: t('Renomear símbolo'), icon: 'edit', hint: keyHint('rename'), run: () => editor.value?.rename() },
       { sep: true },
       { label: t('Histórico local…'), icon: 'clock', run: () => (historyOpen.value = true) },
       { sep: true },
@@ -381,6 +382,7 @@ function moreRows() {
   if (next) setRowLimit(next)
 }
 const runCurrent = () => execute(editor.value!.currentStatement())
+const runHere = () => execute(editor.value!.selectedText() || editor.value!.currentStatement())
 
 async function save() {
   if (tab.savedId) {
@@ -439,18 +441,18 @@ function label(r: QueryResult, i: number) {
   <div ref="body" class="qt">
     <div class="ed" :style="{ height: split + '%' }">
       <SqlEditor ref="editor" v-model="tab.sql" :dialect="sess.connection.dialect" :schema="sess.schemaMap"
-                 @run="runAll" @run-current="runCurrent" @save="save" @explain="explain(false)" />
+                 @run="runAll" @run-current="runCurrent" @run-here="runHere" @save="save" @explain="explain(false)" />
     </div>
 
     <div class="bar" @mousedown.self.prevent="startSplit">
-      <button class="btn primary sm" :disabled="running" :title="`${t('Executar')} (${shortcut('mod', 'enter')})`" @click="runAll">
+      <button class="btn primary sm" :disabled="running" :title="withHint(t('Executar'), 'run')" @click="runAll">
         <Icon name="play" :size="12" /> {{ running ? t('Executando…') : t('Executar') }}
       </button>
-      <button class="btn sm" :disabled="running" :title="`${t('Executar instrução atual')} (${shortcut('mod', 'shift', 'enter')})`" @click="runCurrent">
+      <button class="btn sm" :disabled="running" :title="withHint(t('Executar instrução atual'), currentAction)" @click="runCurrent">
         <Icon name="playLine" :size="12" /> {{ t('Atual') }}
       </button>
       <span class="sep" />
-      <button class="btn ghost sm" :title="`${tab.savedId ? t('Salvar') : t('Salvar como…')} (${shortcut('mod', 's')})`" @click="save">
+      <button class="btn ghost sm" :title="withHint(tab.savedId ? t('Salvar') : t('Salvar como…'), 'save')" @click="save">
         <Icon name="save" :size="13" /> {{ t('Salvar') }}
       </button>
       <button v-if="caps(sess).sql !== false" class="btn ghost sm snip-btn" :class="{ on: snippetAnchor }" data-snippet-toggle
@@ -459,10 +461,10 @@ function label(r: QueryResult, i: number) {
       </button>
       <SnippetPicker v-if="snippetAnchor" :anchor="snippetAnchor" :dialect="sess.connection.dialect"
                      @pick="insertSnippet" @close="snippetAnchor = null" />
-      <button v-if="canExplain" class="btn ghost sm" :disabled="explaining || running" :title="`${t('Plano de execução da instrução atual')} (${shortcut('mod', 'e')})`" @click="explain(false)">
+      <button v-if="canExplain" class="btn ghost sm" :disabled="explaining || running" :title="withHint(t('Plano de execução da instrução atual'), 'explain')" @click="explain(false)">
         <Icon name="plan" :size="13" /> {{ explaining ? t('Explicando…') : t('Plano') }}
       </button>
-      <button v-if="caps(sess).sql !== false" class="btn ghost icon sm" :title="`${t('Formatar SQL')} (${shortcut('shift', 'alt', 'f')})`" @click="format">
+      <button v-if="caps(sess).sql !== false" class="btn ghost icon sm" :title="withHint(t('Formatar SQL'), 'format')" @click="format">
         <Icon name="format" :size="13" />
       </button>
       <button class="btn ghost icon sm" :title="t('Mais ações do editor')" @click="openMenu"><Icon name="more" :size="13" /></button>
@@ -496,8 +498,8 @@ function label(r: QueryResult, i: number) {
         <Icon name="play" :size="22" />
         <div>{{ t('Execute uma consulta para ver os resultados') }}</div>
         <div class="hints">
-          <span><span class="kbd">{{ key('mod') }}</span> <span class="kbd">{{ key('enter') }}</span> {{ t('executar tudo / seleção') }}</span>
-          <span><span class="kbd">{{ key('mod') }}</span> <span class="kbd">{{ key('shift') }}</span> <span class="kbd">{{ key('enter') }}</span> {{ t('instrução atual') }}</span>
+          <span v-if="combos('run').length"><template v-for="k in combos('run')[0]" :key="k"><span class="kbd">{{ k }}</span>{{ ' ' }}</template>{{ t('executar tudo / seleção') }}</span>
+          <span><template v-for="k in combos(currentAction)[0]" :key="k"><span class="kbd">{{ k }}</span>{{ ' ' }}</template>{{ t('instrução atual') }}</span>
         </div>
       </div>
 
