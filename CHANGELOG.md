@@ -5,6 +5,9 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Changed
+- The app is now built with Vite 8 (and its Vue plugin 6). Nothing changes in use.
+
 ## [0.23.0] - 2026-12-18
 
 ### Added
