@@ -331,6 +331,7 @@ function setupSync(): void {
   sync.on("changed", (d) => broadcast("ws:changed", d));
   sync.on("syncing", (d) => broadcast("ws:syncing", d));
   sync.on("remote", (list) => broadcast("ws:remote", list));
+  sync.on("settings", (st) => broadcast("ws:settings", st));
   sync.start();
 }
 import * as W from "./lib/workspace.cts";
@@ -395,6 +396,11 @@ ipcMain.handle("ws:unlink", (_e, id: number) => sync!.unlink(id));
 ipcMain.handle("ws:sync", (_e, id: number) => sync!.sync(id));
 ipcMain.handle("ws:setAuto", (_e, { id, on }: { id: number; on: boolean }) => sync!.setAuto(id, on));
 ipcMain.handle("ws:touched", (_e, id: number) => sync!.touch(id));
+ipcMain.handle("ws:settings", () => sync!.settingsState());
+ipcMain.handle("ws:settingsPeek", (_e, repo: string) => sync!.settingsPeek(repo));
+ipcMain.handle("ws:settingsLink", (_e, repo: string) => sync!.settingsLink(repo));
+ipcMain.handle("ws:settingsUnlink", () => sync!.settingsUnlink());
+ipcMain.handle("ws:settingsSync", (_e, local: { settings: Record<string, unknown>; changedAt: string | null }) => sync!.settingsSync(local));
 ipcMain.handle("ws:open", (_e, url: string) => {
   if (/^https:\/\/github\.com\//.test(url) || url.startsWith(process.env.GRAPHITE_GITHUB_WEB || "\0")) shell.openExternal(url);
 });

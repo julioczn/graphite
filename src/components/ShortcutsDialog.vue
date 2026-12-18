@@ -4,6 +4,8 @@
 // "Personalizar" lists the actions one by one, to change their keys.
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { store } from '../lib/store'
+import { workspaces } from '../lib/workspaces'
+import { settingsSync } from '../lib/settingsSync'
 import { t } from '../lib/i18n'
 import { key, isMac } from '../lib/keys'
 import { ACTIONS, actionIds, addKey, bindings, combos, customized, keyLabels, keymapPrefs, profiles, refusal, removeKey, resetKeys, strokeOf } from '../lib/keymaps'
@@ -200,6 +202,11 @@ function reset(a?: ActionId) {
 }
 
 const close = () => (store.shortcuts = false)
+// Preferences go to GitHub from the sync dialog.
+function openSync() {
+  close()
+  workspaces.dialog = 'github'
+}
 </script>
 
 <template>
@@ -258,6 +265,13 @@ const close = () => (store.shortcuts = false)
       </section>
       <div v-if="!editGroups.length" class="none">{{ t('Nenhum atalho encontrado') }}</div>
     </div>
+    <template #foot>
+      <span class="sync">
+        <Icon name="github" :size="13" />
+        <a v-if="settingsSync.repo" href="#" @click.prevent="openSync">{{ t('Atalhos sincronizados com {repo}', { repo: settingsSync.repo }) }}</a>
+        <a v-else href="#" @click.prevent="openSync">{{ t('Levar os atalhos para outros computadores pelo GitHub…') }}</a>
+      </span>
+    </template>
   </Modal>
 </template>
 
@@ -281,6 +295,8 @@ h4 {
 .or { color: var(--fg-4); margin: 0 2px; }
 .label { color: var(--fg-2); }
 .none { color: var(--fg-3); padding: 12px 0; }
+.sync { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-3); font-size: 12px; }
+.sync a { color: var(--fg-2); }
 .hint { margin: 0 0 12px; color: var(--fg-3); font-size: 12px; }
 .erow { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; padding: 4px 0; border-bottom: 1px solid var(--line-2); font-size: 12.5px; }
 .erow.mine .label { color: var(--fg); font-weight: 600; }

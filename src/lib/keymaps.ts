@@ -201,7 +201,7 @@ export function resolve(id: ProfileId, p: Platform, custom: Custom = {}): Record
 
 // --- the profile in use ------------------------------------------------------
 const KEY = 'graphite.keymap'
-const isProfile = (id: string | null): id is ProfileId => !!id && Object.hasOwn(PROFILES, id)
+export const isProfile = (id: unknown): id is ProfileId => typeof id === 'string' && Object.hasOwn(PROFILES, id)
 const saved = (() => {
   try {
     return localStorage.getItem(KEY)
@@ -211,23 +211,27 @@ const saved = (() => {
 })()
 
 const CUSTOM = 'graphite.keymap.custom'
-// { profile: { action: keys } }, as saved: anything unknown is left out.
-function savedCustom(): { [P in ProfileId]?: Custom } {
+type Customs = { [P in ProfileId]?: Custom }
+/** { profile: { action: keys } } from a file or GitHub: anything unknown is left out. */
+export function cleanCustom(raw: unknown): Customs {
+  const out: Customs = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [id, actions] of Object.entries(raw)) {
+    if (!isProfile(id) || !actions || typeof actions !== 'object') continue
+    const keys = Object.entries(actions).filter(([a, k]) => Object.hasOwn(ACTIONS, a) && Array.isArray(k) && k.every((x) => typeof x === 'string'))
+    if (keys.length) out[id] = Object.fromEntries(keys)
+  }
+  return out
+}
+function savedCustom(): Customs {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(CUSTOM) || '{}')
-    const out: { [P in ProfileId]?: Custom } = {}
-    for (const [id, actions] of Object.entries(raw as object)) {
-      if (!isProfile(id) || !actions || typeof actions !== 'object') continue
-      const keys = Object.entries(actions).filter(([a, k]) => Object.hasOwn(ACTIONS, a) && Array.isArray(k) && k.every((x) => typeof x === 'string'))
-      if (keys.length) out[id] = Object.fromEntries(keys)
-    }
-    return out
+    return cleanCustom(JSON.parse(localStorage.getItem(CUSTOM) || '{}'))
   } catch {
     return {}
   }
 }
 
-export const keymapPrefs = reactive<{ profile: ProfileId; custom: { [P in ProfileId]?: Custom } }>({
+export const keymapPrefs = reactive<{ profile: ProfileId; custom: Customs }>({
   profile: isProfile(saved) ? saved : 'graphite',
   custom: savedCustom(),
 })

@@ -17,12 +17,19 @@
 // listed by remoteWorkspaces() and brought over with openRemote().
 // Only private repositories are accepted: a workspace holds host names and
 // user names (never passwords).
+//
+// The user's own preferences (shortcuts, editor, row limit) sync on their own,
+// to .graphite/settings.yml in one of those repositories (lib/settings.cts).
+// The renderer keeps them, so it starts each sync: settingsSync() gets its
+// preferences, merges them with the file and answers the result.
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import * as W from "./lib/workspace.cts";
 import type { WorkspaceDoc } from "./lib/workspace.cts";
+import * as S from "./lib/settings.cts";
+import type { Settings, SettingsFile } from "./lib/settings.cts";
 import { t } from "../shared/i18n.mts";
 import type { SafeStorage } from "electron";
 import type { UtilBridge } from "./ai/hub.cts";
@@ -104,6 +111,21 @@ interface TreeEntry {
   content?: string;
 }
 
+/** Where this machine's preferences sync to (userData/settings-sync.json). */
+interface SettingsLink {
+  repo: string | null;
+  declined?: boolean; // turned off here: don't turn it on by itself again
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  base?: Settings | null; // as of the last sync, for the three-way merge
+}
+
+export interface SettingsSyncResult {
+  settings: Settings;
+  pulled: boolean;
+  pushed: boolean;
+}
+
 export interface SyncResult {
   pulled: boolean;
   pushed: boolean;
@@ -147,6 +169,8 @@ class GitHubSync extends EventEmitter {
   declare locks: Map<number, Promise<SyncResult>>;
   declare timers: Map<number, NodeJS.Timeout>;
   declare remote: RemoteWorkspace[];
+  declare settingsFile: string;
+  declare settingsLock: Promise<unknown>;
 
   constructor({ userData, safeStorage, util, openExternal }: GitHubSyncOptions) {
     super();
@@ -160,6 +184,8 @@ class GitHubSync extends EventEmitter {
     this.locks = new Map();
     this.timers = new Map();
     this.remote = []; // last remoteWorkspaces() result
+    this.settingsFile = path.join(userData, "settings-sync.json");
+    this.settingsLock = Promise.resolve();
   }
 
   // --- auth ----------------------------------------------------------------------
@@ -352,6 +378,7 @@ class GitHubSync extends EventEmitter {
     this.dropBase(w.uid);
     const r = await this.sync(id);
     this.remoteWorkspaces().catch(() => {});
+    this.settingsAuto(info.full_name).catch(() => {});
     return r;
   }
 
@@ -486,6 +513,7 @@ class GitHubSync extends EventEmitter {
       throw e;
     }
     this.remoteWorkspaces().catch(() => {});
+    this.settingsAuto(found.repo).catch(() => {});
     return { id, existed: false };
   }
 
@@ -609,6 +637,110 @@ class GitHubSync extends EventEmitter {
     return { pulled, pushed: tree.length > 0, files: tree.length, conflicts, sha, branch };
   }
 
+  // --- the user's preferences -----------------------------------------------------------
+
+  readSettingsLink(): SettingsLink {
+    try {
+      const l = JSON.parse(fs.readFileSync(this.settingsFile, "utf8"));
+      return { ...l, repo: typeof l.repo === "string" ? l.repo : null };
+    } catch {
+      return { repo: null };
+    }
+  }
+  writeSettingsLink(l: SettingsLink): void {
+    fs.writeFileSync(this.settingsFile, JSON.stringify(l, null, 2));
+    this.emit("settings", this.settingsState());
+  }
+
+  settingsState() {
+    const l = this.readSettingsLink();
+    return { repo: l.repo, lastSyncAt: l.lastSyncAt || null, lastError: l.lastError || null };
+  }
+
+  // The file in a repository (null: not there yet), with its blob sha for the update.
+  async readSettings(full: string): Promise<{ repo: string; branch: string; file: SettingsFile | null; sha: string | null }> {
+    const info = await this.checkRepo(full);
+    const branch: string = info.default_branch;
+    let r;
+    try {
+      r = await this.api("GET", `/repos/${info.full_name}/contents/${S.SETTINGS_PATH}?ref=${encodeURIComponent(branch)}`);
+    } catch (e) {
+      if (e.status === 404) return { repo: info.full_name, branch, file: null, sha: null }; // or an empty repository
+      throw e;
+    }
+    let file: SettingsFile;
+    try {
+      file = S.parse(Buffer.from(r.content || "", "base64").toString("utf8"));
+    } catch {
+      throw new Error(t("O arquivo {file} em {repo} não é válido. Corrija ou apague ele no GitHub.", { file: S.SETTINGS_PATH, repo: info.full_name }));
+    }
+    return { repo: info.full_name, branch, file, sha: r.sha };
+  }
+
+  /** Whether a repository already has preferences, and from when. */
+  async settingsPeek(repo: string): Promise<{ exists: boolean; updatedAt: string | null }> {
+    const { file } = await this.readSettings(repo);
+    return { exists: !!file, updatedAt: file?.updatedAt ?? null };
+  }
+
+  async settingsLink(repo: string) {
+    const info = await this.checkRepo(repo);
+    this.writeSettingsLink({ repo: info.full_name, base: null });
+    return this.settingsState();
+  }
+
+  settingsUnlink() {
+    this.writeSettingsLink({ repo: null, declined: true });
+    return this.settingsState();
+  }
+
+  // Turns preference sync on by itself, with a workspace's repository, unless it
+  // is on already or was turned off here. onlyIfThere: only when the file exists.
+  async settingsAuto(repo: string, { onlyIfThere = false } = {}): Promise<void> {
+    const l = this.readSettingsLink();
+    if (!this.auth || l.repo || l.declined) return;
+    if (onlyIfThere && !(await this.readSettings(repo)).file) return;
+    if (this.readSettingsLink().repo) return; // set meanwhile
+    await this.settingsLink(repo);
+  }
+
+  // One at a time: merges the renderer's preferences with the file, writes the
+  // file when they differ and answers what the renderer should now have.
+  settingsSync(local: { settings: Settings; changedAt: string | null }): Promise<SettingsSyncResult> {
+    const run = this.settingsLock.catch(() => {}).then(() => this.doSettingsSync(local));
+    this.settingsLock = run;
+    return run;
+  }
+
+  async doSettingsSync(local: { settings: Settings; changedAt: string | null }, attempt = 0): Promise<SettingsSyncResult> {
+    const link = this.readSettingsLink();
+    if (!link.repo) throw new Error(t("As preferências não estão ligadas a um repositório."));
+    try {
+      const { repo, branch, file, sha } = await this.readSettings(link.repo);
+      const settings = S.merge(link.base ?? null, local.settings || {}, local.changedAt, file);
+      const pushed = !file || !S.same(settings, file.settings);
+      if (pushed) {
+        const content = S.serialize({ updatedAt: new Date().toISOString(), settings });
+        try {
+          await this.api("PUT", `/repos/${repo}/contents/${S.SETTINGS_PATH}`, {
+            body: { message: t("Graphite: sincroniza as preferências"), content: Buffer.from(content).toString("base64"), branch, ...(sha && { sha }) },
+          });
+        } catch (e) {
+          // Changed by another machine in between: merge again with the new file.
+          if ((e.status === 409 || e.status === 422) && attempt < 2) return this.doSettingsSync(local, attempt + 1);
+          throw e;
+        }
+      }
+      this.writeSettingsLink({ ...link, repo, base: settings, lastSyncAt: new Date().toISOString(), lastError: null });
+      return { settings, pulled: !S.same(settings, local.settings || {}), pushed };
+    } catch (e) {
+      // Still linked to the same repository: keep the error to show.
+      const now = this.readSettingsLink();
+      if (now.repo === link.repo) this.writeSettingsLink({ ...now, lastError: e.message });
+      throw e;
+    }
+  }
+
   // --- automatic sync -------------------------------------------------------------------
 
   start(): void {
@@ -626,6 +758,8 @@ class GitHubSync extends EventEmitter {
     }
     for (const w of list) if (w.remote && w.remote.auto !== false) await this.sync(w.id).catch(() => {});
     await this.remoteWorkspaces().catch(() => {});
+    // A new machine with a workspace from GitHub: its preferences may be there too.
+    for (const w of list) if (w.remote) await this.settingsAuto(w.remote.repo, { onlyIfThere: true }).catch(() => {});
   }
 
   // A local change: sync a little later, once edits settle.

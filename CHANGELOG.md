@@ -9,6 +9,15 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 - **Your own shortcuts.** In the keyboard shortcuts list, **Customize** lets you give any action new keys or take them
   away: click +, press the keys. A key another action used moves over, and Graphite says which one. Changes are kept per
   profile, on top of it, and can be undone one by one or all at once.
+- **Your preferences on every computer.** Shortcuts (profile and changed keys), editor options and the row limit sync
+  through GitHub to `.graphite/settings.yml`, in the repository your workspaces use (step 3 of the GitHub dialog, or
+  the link at the bottom of the shortcuts list). Linking a workspace turns it on; on a new computer, opening a
+  workspace from that repository brings them. Changes on two computers merge setting by setting; the later change wins
+  when both changed the same one. Passwords and AI keys are never part of it.
+
+### Fixed
+- The GitHub dialog no longer says "Sign in to GitHub first" while signed in, when the repository has no other
+  workspaces.
 
 ## [0.22.0] - 2026-12-18
 
