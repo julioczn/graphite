@@ -16,6 +16,7 @@ import SnippetsDialog from './components/SnippetsDialog.vue'
 import ImportToolsDialog from './components/ImportToolsDialog.vue'
 import ShortcutsDialog from './components/ShortcutsDialog.vue'
 import { workspaces, initWorkspaces } from './lib/workspaces'
+import { initSettingsSync } from './lib/settingsSync'
 import type { Unsubscribe } from '../shared/bridge.mts'
 
 // Mod+Shift+/ ("Mod+?") lists every shortcut. Mod+/ alone comments lines in the editor.
@@ -31,7 +32,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
   initAi().catch((e) => console.error('AI init', e))
   initUpdate().catch((e) => console.error('update init', e))
-  initWorkspaces().catch((e) => console.error('workspaces init', e))
+  initWorkspaces().then(initSettingsSync).catch((e) => console.error('workspaces init', e))
   off = bridge.onEvent((ev) => {
     if (ev === 'util-restarted') {
       dropAllSessions()

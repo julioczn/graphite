@@ -84,6 +84,7 @@
   (`⌘/Ctrl+Shift+/` ou o botão de teclado).
 - **Perfis de atalho**: vem do **DBeaver**, do **MySQL Workbench**, do **DataGrip** ou do **SQL Server Management
   Studio**? Escolha o seu no topo da lista de atalhos e continue com as teclas que já conhece. O padrão é o do Graphite.
+  **Personalizar** troca qualquer um: clique em +, pressione as teclas, e o Graphite avisa qual ação deixou de usá-las.
 - **Português (Brasil), English e Español**: segue o idioma do sistema; troque quando quiser pelo ícone de globo.
 
 <details>
@@ -247,6 +248,10 @@ o que você já tinha está no primeiro.
   cada 10 minutos e logo depois de uma mudança. Uma consulta editada em duas máquinas ao mesmo tempo mantém as duas
   versões em vez de sobrescrever uma. O estado da sincronização (sincronizado, sincronizando, falhou, desconectado)
   aparece embaixo do seletor de workspace e na barra de status.
+- **Suas preferências em todo computador**: atalhos (perfil e as teclas que você mudou), opções do editor e limite de
+  linhas sincronizam sozinhos com `.graphite/settings.yml` no mesmo repositório, pelo mesmo diálogo. Ligar um workspace
+  ativa isso; num computador novo, abrir um workspace desse repositório traz as preferências. Quando dois computadores
+  mudam coisas diferentes, as duas ficam; quando mudam a mesma, vale a mudança mais recente.
 - **Importar de outras ferramentas**: o Graphite encontra as conexões salvas no DBeaver, DataGrip / IntelliJ,
   Beekeeper Studio, TablePlus, pgAdmin 4, MySQL Workbench, Sequel Ace / Sequel Pro, DbGate, MongoDB Compass,
   RedisInsight e VS Code SQLTools / Azure Data Studio deste computador, ou lê um arquivo que você escolher (também

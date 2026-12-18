@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // GitHub sync for the active workspace: sign in (GitHub App device flow or a
-// personal token), pick a private repository and folder, sync.
+// personal token), pick a private repository and folder, sync. Below, the
+// user's own preferences (shortcuts, editor, row limit), synced on their own.
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
@@ -8,6 +9,7 @@ import { t } from '../lib/i18n'
 import { toast } from '../lib/store'
 import { workspaces, activeWorkspace, loadWorkspaces, setActive, syncNow, github, openRemote, cleanError } from '../lib/workspaces'
 import type { RemoteWorkspace } from '../lib/workspaces'
+import { settingsSync, linkSettings, unlinkSettings, peekSettings, syncSettings } from '../lib/settingsSync'
 
 const w = computed(() => activeWorkspace())
 const gh = computed(() => workspaces.github)
@@ -37,7 +39,7 @@ async function run<T>(kind: string, fn: () => Promise<T>): Promise<T | undefined
 }
 
 async function loadRepos({ quiet = false } = {}) {
-  if (!gh.value.login || w.value?.remote || loadingRepos.value) return
+  if (!gh.value.login || loadingRepos.value) return
   loadingRepos.value = true
   if (quiet) {
     // coming back from the browser: refresh without flashing errors
@@ -102,6 +104,27 @@ const openHere = (r: RemoteWorkspace) => run('open:' + r.dir, async () => {
   workspaces.dialog = null
 })
 watch(() => [repo.value, w.value?.remote?.repo, gh.value.login], scanRepo)
+
+// --- preferences ---------------------------------------------------------------
+const prefsRepo = ref('')
+const peek = ref<{ exists: boolean; updatedAt: string | null } | null>(null)
+const prefsRepos = computed(() => [...new Set([w.value?.remote?.repo, ...(repos.value || []).map((r) => r.fullName)].filter((r): r is string => !!r))])
+watch(prefsRepos, (list) => {
+  if (!list.includes(prefsRepo.value)) prefsRepo.value = list[0] || ''
+}, { immediate: true })
+watch(() => [prefsRepo.value, gh.value.login, settingsSync.repo], async () => {
+  peek.value = null
+  const full = prefsRepo.value
+  if (!gh.value.login || settingsSync.repo || !full) return
+  try {
+    const p = await peekSettings(full)
+    if (prefsRepo.value === full) peek.value = p
+  } catch {}
+}, { immediate: true })
+const linkPrefs = () => run('prefs', () => linkSettings(prefsRepo.value))
+const unlinkPrefs = () => run('prefs', unlinkSettings)
+const syncPrefs = () => run('prefs', () => syncSettings({ quiet: false }))
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '')
 
 const sync = () => run('sync', () => syncNow(w.value.id))
 const setAuto = (on: boolean) => github.setAuto(w.value.id, on).then(loadWorkspaces)
@@ -233,7 +256,41 @@ onBeforeUnmount(() => window.removeEventListener('focus', onFocus))
         </div>
         <p v-if="!w?.remote && others.some((r) => !r.localId)" class="hint">{{ t('Já usou o Graphite em outra máquina? Abra o workspace daqui em vez de ligar este.') }}</p>
       </div>
-      <p v-else class="muted small">{{ t('Entre no GitHub primeiro.') }}</p>
+      <p v-else-if="!gh.login" class="muted small">{{ t('Entre no GitHub primeiro.') }}</p>
+    </section>
+
+    <!-- 3. preferences -->
+    <section class="step" :class="{ off: !gh.login }">
+      <h4><span class="n">3</span> {{ t('Suas preferências') }}</h4>
+      <p class="muted small prefs-lead">{{ t('Atalhos (perfil e teclas alteradas), opções do editor e limite de linhas, iguais em todos os seus computadores. Valem para todos os workspaces.') }}</p>
+      <div v-if="settingsSync.repo" class="linked">
+        <div><Icon name="link" :size="13" /> <b>{{ settingsSync.repo }}</b> <span class="muted">/ .graphite/settings.yml</span></div>
+        <div class="muted small">
+          <template v-if="settingsSync.lastError">{{ t('Erro na última sincronização: {error}', { error: settingsSync.lastError }) }}</template>
+          <template v-else-if="settingsSync.lastSyncAt">{{ t('Última sincronização: {time}', { time: when(settingsSync.lastSyncAt) }) }}</template>
+        </div>
+        <div class="row">
+          <button class="btn sm" :disabled="!!busy || settingsSync.syncing || !gh.login" @click="syncPrefs">
+            <Icon name="refresh" :size="12" /> {{ settingsSync.syncing ? t('Sincronizando…') : t('Sincronizar agora') }}
+          </button>
+          <button class="btn sm ghost" :disabled="!!busy" @click="unlinkPrefs">{{ t('Parar de sincronizar') }}</button>
+        </div>
+      </div>
+      <template v-else-if="gh.login && prefsRepos.length">
+        <div class="row">
+          <select v-model="prefsRepo" class="input">
+            <option v-for="r in prefsRepos" :key="r" :value="r">{{ r }}</option>
+          </select>
+          <button class="btn" :class="{ primary: peek?.exists }" :disabled="!!busy || !prefsRepo" @click="linkPrefs">
+            {{ busy === 'prefs' ? t('Sincronizando…') : peek?.exists ? t('Trazer e sincronizar') : t('Sincronizar preferências') }}
+          </button>
+        </div>
+        <div class="hint">
+          <template v-if="peek?.exists">{{ t('Este repositório já tem preferências (de {time}): elas substituem as desta máquina.', { time: when(peek.updatedAt) }) }}</template>
+          <template v-else>{{ t('As preferências desta máquina vão para o repositório; depois, cada mudança segue sozinha.') }}</template>
+        </div>
+      </template>
+      <p v-else class="muted small">{{ gh.login ? t('Dê acesso a um repositório privado acima primeiro.') : t('Entre no GitHub primeiro.') }}</p>
     </section>
 
     <div v-if="error" class="err"><Icon name="alert" :size="14" /> {{ error }}</div>
@@ -286,6 +343,8 @@ a { color: var(--fg-2); }
 .linked { display: grid; gap: 6px; font-size: 13px; }
 .linked > div:first-child { display: flex; align-items: center; gap: 6px; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--fg-2); }
+.prefs-lead { margin: 0 0 10px; }
+.linked .row { margin-top: 2px; }
 .err { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; padding: 10px 12px; border-left: 3px solid var(--fg); background: var(--surface-1); font-size: 13px; }
 .dot-wait { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--fg-3); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.25; } }

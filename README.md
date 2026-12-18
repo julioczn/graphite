@@ -81,6 +81,7 @@
   (`⌘/Ctrl+Shift+/` or the keyboard button).
 - **Shortcut profiles**: coming from **DBeaver**, **MySQL Workbench**, **DataGrip** or **SQL Server Management
   Studio**? Pick yours at the top of the shortcuts list and keep the keys you already know. Graphite's are the default.
+  **Customize** changes any of them: click +, press the keys, and Graphite tells you which action gave it up.
 - **English, Português (Brasil) and Español**: follows the system language, switch any time from the globe icon.
 
 <details>
@@ -241,6 +242,10 @@ you had before is in the first one.
   minutes and shortly after a change. A query edited on two machines at once keeps both versions instead of
   overwriting one. The sync state (synced, syncing, failed, signed out) shows under the workspace picker and in the
   status bar.
+- **Your preferences on every computer**: shortcuts (profile and the keys you changed), editor options and the row
+  limit sync on their own to `.graphite/settings.yml` in the same repository, from the same dialog. Linking a workspace
+  turns this on; on a new computer, opening a workspace from that repository brings them. When two computers change
+  different things both stay; when they change the same one, the later change wins.
 - **Import from other tools**: Graphite finds the connections saved by DBeaver, DataGrip / IntelliJ, Beekeeper Studio,
   TablePlus, pgAdmin 4, MySQL Workbench, Sequel Ace / Sequel Pro, DbGate, MongoDB Compass, RedisInsight and VS Code
   SQLTools / Azure Data Studio on this machine, or reads a file you pick (also Navicat `.ncx` and HeidiSQL exported

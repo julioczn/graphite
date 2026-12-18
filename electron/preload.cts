@@ -135,12 +135,17 @@ contextBridge.exposeInMainWorld('graphite', {
     sync: (id) => ipcRenderer.invoke('ws:sync', id),
     setAuto: (id, on) => ipcRenderer.invoke('ws:setAuto', { id, on }),
     touched: (id) => ipcRenderer.invoke('ws:touched', id),
+    settings: () => ipcRenderer.invoke('ws:settings'),
+    settingsPeek: (repo) => ipcRenderer.invoke('ws:settingsPeek', repo),
+    settingsLink: (repo) => ipcRenderer.invoke('ws:settingsLink', repo),
+    settingsUnlink: () => ipcRenderer.invoke('ws:settingsUnlink'),
+    settingsSync: (local) => ipcRenderer.invoke('ws:settingsSync', local),
     open: (url) => ipcRenderer.invoke('ws:open', url),
     detectTools: () => ipcRenderer.invoke('imp:detect'),
     toolFile: () => ipcRenderer.invoke('imp:file'),
     importTool: (opts) => ipcRenderer.invoke('imp:apply', opts),
     on(event, fn) {
-      const channel = { github: 'ws:github', error: 'ws:githubError', changed: 'ws:changed', syncing: 'ws:syncing', remote: 'ws:remote' }[event]
+      const channel = { github: 'ws:github', error: 'ws:githubError', changed: 'ws:changed', syncing: 'ws:syncing', remote: 'ws:remote', settings: 'ws:settings' }[event]
       const listener = (_e: Electron.IpcRendererEvent, d: any) => fn(d)
       ipcRenderer.on(channel, listener)
       return () => ipcRenderer.removeListener(channel, listener)

@@ -52,11 +52,23 @@ export interface WorkspacesBridge {
   sync(id: WorkspaceId): Promise<any>
   setAuto(id: WorkspaceId, on: boolean): Promise<any>
   touched(id: WorkspaceId): Promise<any>
+  /** The user's preferences: where they sync to, and the sync itself (the renderer keeps them). */
+  settings(): Promise<SettingsSyncState>
+  settingsPeek(repo: string): Promise<{ exists: boolean; updatedAt: string | null }>
+  settingsLink(repo: string): Promise<SettingsSyncState>
+  settingsUnlink(): Promise<SettingsSyncState>
+  settingsSync(local: { settings: Record<string, unknown>; changedAt: string | null }): Promise<{ settings: Record<string, unknown>; pulled: boolean; pushed: boolean }>
   open(url: string): Promise<any>
   detectTools(): Promise<any>
   toolFile(): Promise<any>
   importTool(opts: any): Promise<any>
-  on(event: 'github' | 'error' | 'changed' | 'syncing' | 'remote', fn: (data: any) => void): Unsubscribe
+  on(event: 'github' | 'error' | 'changed' | 'syncing' | 'remote' | 'settings', fn: (data: any) => void): Unsubscribe
+}
+
+export interface SettingsSyncState {
+  repo: string | null
+  lastSyncAt: string | null
+  lastError: string | null
 }
 
 export interface UpdateBridge {

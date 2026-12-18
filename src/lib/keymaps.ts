@@ -1,5 +1,6 @@
 // Keyboard shortcut profiles: Graphite's own keys, or the ones people already
-// know from another client. Picked in the shortcuts dialog, kept on this machine.
+// know from another client. Picked in the shortcuts dialog, kept on this machine,
+// and changed there key by key: those changes are kept per profile, on top of it.
 //
 // Keys use CodeMirror's syntax ("Mod-Shift-Enter"; Mod is Cmd on macOS, Ctrl
 // elsewhere; "Mod-k Mod-c" is a sequence, editor only). A profile lists just
@@ -164,31 +165,43 @@ function canonical(stroke: string, p: Platform) {
 export interface Binding {
   shown: string[]
   all: string[]
-  own: string[] // set by the profile
+  own: string[] // set by the profile, or by the user
+  dropped: string[] // its usual keys, now free: they mustn't do the old thing
 }
 
+/** The user's own keys, per action: they replace the profile's ([] = none). */
+export type Custom = { [A in ActionId]?: string[] }
+
 /** Every action's keys in a profile: each key ends up with one action per place. */
-export function resolve(id: ProfileId, p: Platform): Record<ActionId, Binding> {
+export function resolve(id: ProfileId, p: Platform, custom: Custom = {}): Record<ActionId, Binding> {
   const profile: Profile = PROFILES[id]
-  const taken: { key: string; scope: Scope; by: ActionId | null }[] = []
   // A sequence takes its first stroke.
   const first = (k: string) => canonical(k.split(' ')[0], p)
+  const mine = (a: ActionId) => Object.hasOwn(custom, a)
+  // The user's keys come first: the profile's own give way to them.
+  const chosen = actionIds.filter(mine).flatMap((a) => custom[a]!.map((k) => ({ key: first(k), scope: ACTIONS[a].scope, by: a })))
+  const own = (a: ActionId) => mine(a)
+    ? custom[a]!
+    : forPlatform(profile.keys[a] || [], p).filter((k) => !chosen.some((x) => x.key === first(k) && overlap(x.scope, ACTIONS[a].scope)))
+  const taken: { key: string; scope: Scope; by: ActionId | null }[] = []
   for (const k of forPlatform(profile.off || [], p)) taken.push({ key: first(k), scope: 'app', by: null })
-  for (const a of actionIds)
-    for (const k of forPlatform(profile.keys[a] || [], p)) taken.push({ key: first(k), scope: ACTIONS[a].scope, by: a })
+  for (const a of actionIds) for (const k of own(a)) taken.push({ key: first(k), scope: ACTIONS[a].scope, by: a })
 
   return Object.fromEntries(actionIds.map((a) => {
     const def: Action = ACTIONS[a]
-    const own = forPlatform(profile.keys[a] || [], p)
+    const keys = own(a)
     const free = (k: string) => !taken.some((x) => x.key === first(k) && overlap(x.scope, def.scope))
-    const shown = [...own, ...forPlatform(def.keys, p).filter(free)]
-    return [a, { own, shown, all: [...shown, ...forPlatform(def.also || [], p).filter(free)] }]
+    const usual = [...forPlatform(def.keys, p), ...forPlatform(def.also || [], p)]
+    const shown = mine(a) ? keys : [...keys, ...forPlatform(def.keys, p).filter(free)]
+    // Hidden extras stay where nothing else wants them.
+    const all = [...shown, ...forPlatform(def.also || [], p).filter(free)]
+    return [a, { own: keys, shown, all, dropped: usual.filter((k) => !all.includes(k) && free(k)) }]
   })) as Record<ActionId, Binding>
 }
 
 // --- the profile in use ------------------------------------------------------
 const KEY = 'graphite.keymap'
-const isProfile = (id: string | null): id is ProfileId => !!id && Object.hasOwn(PROFILES, id)
+export const isProfile = (id: unknown): id is ProfileId => typeof id === 'string' && Object.hasOwn(PROFILES, id)
 const saved = (() => {
   try {
     return localStorage.getItem(KEY)
@@ -197,11 +210,79 @@ const saved = (() => {
   }
 })()
 
-export const keymapPrefs = reactive<{ profile: ProfileId }>({ profile: isProfile(saved) ? saved : 'graphite' })
+const CUSTOM = 'graphite.keymap.custom'
+type Customs = { [P in ProfileId]?: Custom }
+/** { profile: { action: keys } } from a file or GitHub: anything unknown is left out. */
+export function cleanCustom(raw: unknown): Customs {
+  const out: Customs = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [id, actions] of Object.entries(raw)) {
+    if (!isProfile(id) || !actions || typeof actions !== 'object') continue
+    const keys = Object.entries(actions).filter(([a, k]) => Object.hasOwn(ACTIONS, a) && Array.isArray(k) && k.every((x) => typeof x === 'string'))
+    if (keys.length) out[id] = Object.fromEntries(keys)
+  }
+  return out
+}
+function savedCustom(): Customs {
+  try {
+    return cleanCustom(JSON.parse(localStorage.getItem(CUSTOM) || '{}'))
+  } catch {
+    return {}
+  }
+}
+
+export const keymapPrefs = reactive<{ profile: ProfileId; custom: Customs }>({
+  profile: isProfile(saved) ? saved : 'graphite',
+  custom: savedCustom(),
+})
 watch(() => keymapPrefs.profile, (id) => localStorage.setItem(KEY, id))
+watch(() => keymapPrefs.custom, (v) => localStorage.setItem(CUSTOM, JSON.stringify(v)), { deep: true })
 
 const platform: Platform = isMac ? 'mac' : isWindows ? 'win' : 'linux'
-export const bindings = computed(() => resolve(keymapPrefs.profile, platform))
+export const bindings = computed(() => resolve(keymapPrefs.profile, platform, keymapPrefs.custom[keymapPrefs.profile]))
+
+/** What the user changed in the profile in use. */
+export const customized = computed<Custom>(() => keymapPrefs.custom[keymapPrefs.profile] ?? {})
+
+function setCustom(a: ActionId, keys: string[] | undefined) {
+  const id = keymapPrefs.profile
+  const next: Custom = { ...keymapPrefs.custom[id] }
+  // Changed back by hand to what the profile has: nothing left to keep.
+  if (keys && !sameKeys(keys, resolve(id, platform)[a].shown)) next[a] = keys
+  else delete next[a]
+  if (Object.keys(next).length) keymapPrefs.custom[id] = next
+  else delete keymapPrefs.custom[id]
+}
+
+const same = (a: string, b: string) => canonical(a.split(' ')[0], platform) === canonical(b.split(' ')[0], platform)
+const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((k, i) => k === b[i])
+
+/**
+ * Gives an action one more key. Whatever used it nearby loses it; returns
+ * those actions, to say so.
+ */
+export function addKey(a: ActionId, stroke: string): ActionId[] {
+  const scope = ACTIONS[a].scope
+  const losers = actionIds.filter((b) => b !== a && overlap(ACTIONS[b].scope, scope) && bindings.value[b].all.some((k) => same(k, stroke)))
+  for (const b of losers) {
+    // Keeping a key the profile gives it is not enough: the user's win anyway.
+    if (Object.hasOwn(customized.value, b)) setCustom(b, customized.value[b]!.filter((k) => !same(k, stroke)))
+  }
+  const keys = bindings.value[a].shown.filter((k) => !same(k, stroke))
+  setCustom(a, [...keys, stroke])
+  return losers
+}
+
+/** Takes a key away from an action. */
+export function removeKey(a: ActionId, stroke: string) {
+  setCustom(a, bindings.value[a].shown.filter((k) => k !== stroke))
+}
+
+/** Back to the profile's keys, for one action or (none given) all of them. */
+export function resetKeys(a?: ActionId) {
+  if (a) setCustom(a, undefined)
+  else delete keymapPrefs.custom[keymapPrefs.profile]
+}
 
 const SHIFTED: Record<string, string> = { '[': '{', ']': '}' }
 
@@ -213,6 +294,8 @@ function pressed(e: KeyboardEvent, stroke: string) {
   if (has('Mod') ? !(e.ctrlKey || e.metaKey) : e.ctrlKey !== has('Ctrl') || e.metaKey) return false
   if (e.shiftKey !== has('Shift') || e.altKey !== has('Alt')) return false
   if (e.key.toLowerCase() === k.toLowerCase() || (e.shiftKey && e.key === SHIFTED[k])) return true
+  if (k === 'Space') return e.key === ' '
+  if ((e.shiftKey || e.altKey) && PUNCTUATION[e.code] === k) return true
   // Alt and Shift change the character: go by the physical key.
   if (/^\d$/.test(k)) return e.code === `Digit${k}`
   return e.altKey && /^[a-z]$/.test(k) && e.code === `Key${k.toUpperCase()}`
@@ -224,6 +307,49 @@ export function actionFor(e: KeyboardEvent, scope: 'app' | 'table'): ActionId | 
   return actionIds.find((a) => ACTIONS[a].scope === scope && bindings.value[a].all.some((k) => pressed(e, k)))
 }
 
+// --- recording a key -----------------------------------------------------------
+const PUNCTUATION: Record<string, string> = {
+  Slash: '/', Backslash: '\\', BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.',
+  Semicolon: ';', Quote: "'", Minus: '-', Equal: '=', Backquote: '`',
+}
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'OS'])
+
+/** A key press written as a binding ("Mod-Shift-e"), or null while only modifiers are down. */
+export function strokeOf(e: KeyboardEvent): string | null {
+  if (MODIFIERS.has(e.key)) return null
+  let k: string
+  // Alt and Shift change the character: go by the physical key for those.
+  if (/^Key[A-Z]$/.test(e.code)) k = !e.altKey && /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.slice(3).toLowerCase()
+  else if (/^Digit\d$/.test(e.code)) k = e.code.slice(5)
+  else if (PUNCTUATION[e.code] && (e.shiftKey || e.altKey || e.key.length !== 1)) k = PUNCTUATION[e.code]
+  else if (e.key === ' ') k = 'Space'
+  else k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  const mods = [
+    (isMac ? e.metaKey : e.ctrlKey) && 'Mod',
+    isMac && e.ctrlKey && 'Ctrl',
+    !isMac && e.metaKey && 'Meta',
+    e.altKey && 'Alt',
+    e.shiftKey && 'Shift',
+  ].filter((m): m is string => !!m)
+  return [...mods, k].join('-')
+}
+
+// Taken by the system, the clipboard or the app's fixed shortcuts.
+const RESERVED = ['Mod-c', 'Mod-v', 'Mod-x', 'Mod-a', 'Mod-z', 'Mod-Shift-/', 'Ctrl-Space', 'Mod-\\', 'Mod-Alt-ArrowLeft', 'Mod-Alt-ArrowRight', 'Tab', 'Shift-Tab', 'Escape']
+const RESERVED_MAC = ['Mod-q', 'Mod-h', 'Mod-m', 'Mod-Alt-h', 'Mod-Alt-Escape', 'Mod-Space', 'Mod-Tab', 'Mod-Shift-Tab']
+
+/** Why a stroke can't be given to an action, or null when it can. */
+export function refusal(a: ActionId, stroke: string): 'reserved' | 'modifier' | 'meta' | null {
+  const mods = stroke.split(/-(?!$)/).slice(0, -1)
+  if (mods.includes('Meta')) return 'meta' // the Windows key belongs to the system
+  const reserved = [...RESERVED, ...(isMac ? RESERVED_MAC : []), ...(a === 'redo' ? [] : ['Mod-Shift-z'])]
+  if (reserved.some((r) => same(r, stroke))) return 'reserved'
+  // Without Ctrl/Cmd/Alt it would be typed in the editor; F keys are fine.
+  const k = stroke.split(/-(?!$)/).pop()!
+  if (!mods.some((m) => m !== 'Shift') && !/^F\d{1,2}$/.test(k)) return 'modifier'
+  return null
+}
+
 // --- labels --------------------------------------------------------------------
 const NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', PageUp: 'PgUp', PageDown: 'PgDn', Backspace: '⌫' }
 const MODS: Record<string, string> = { Mod: 'mod', Ctrl: 'ctrl', Shift: 'shift', Alt: 'alt', Enter: 'enter' }
@@ -232,9 +358,12 @@ const labels = (stroke: string) => stroke.split(/-(?!$)/).map((k) => key(MODS[k]
 /** Keys of an action to show one by one: [['Ctrl', 'P'], ['Ctrl', 'K']]. */
 export const combos = (a: ActionId) => bindings.value[a].shown.map((k) => k.split(' ').flatMap(labels))
 
+/** A binding as text: "Mod-Shift-e" → "Ctrl+Shift+E" (or "⌘⇧E"). */
+export const keyLabels = (binding: string) =>
+  binding.split(' ').filter(Boolean).map((s) => labels(s).join(isMac ? '' : '+')).join(' ')
+
 /** Its main shortcut as text ("Ctrl+Enter"), or '' when it has none. */
-export const keyHint = (a: ActionId) =>
-  (bindings.value[a].shown[0] ?? '').split(' ').filter(Boolean).map((s) => labels(s).join(isMac ? '' : '+')).join(' ')
+export const keyHint = (a: ActionId) => keyLabels(bindings.value[a].shown[0] ?? '')
 
 /** "Run (Ctrl+Enter)", or just "Run". */
 export const withHint = (text: string, a: ActionId) => (keyHint(a) ? `${text} (${keyHint(a)})` : text)
