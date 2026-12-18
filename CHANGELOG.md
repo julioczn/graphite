@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-18
+
 ### Added
 - **Shortcut profiles: DBeaver, MySQL Workbench, DataGrip and SQL Server Management Studio.** Pick one at the top of the
   keyboard shortcuts list to use the keys you already know. Graphite's own stay the default.
@@ -407,7 +409,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.21.2...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/julioczn/graphite/compare/v0.21.2...v0.22.0
 [0.21.2]: https://github.com/julioczn/graphite/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/julioczn/graphite/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/julioczn/graphite/compare/v0.20.0...v0.21.0
