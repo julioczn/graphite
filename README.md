@@ -81,6 +81,7 @@
   (`⌘/Ctrl+Shift+/` or the keyboard button).
 - **Shortcut profiles**: coming from **DBeaver**, **MySQL Workbench**, **DataGrip** or **SQL Server Management
   Studio**? Pick yours at the top of the shortcuts list and keep the keys you already know. Graphite's are the default.
+  **Customize** changes any of them: click +, press the keys, and Graphite tells you which action gave it up.
 - **English, Português (Brasil) and Español**: follows the system language, switch any time from the globe icon.
 
 <details>

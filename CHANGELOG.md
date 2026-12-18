@@ -5,6 +5,11 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+### Added
+- **Your own shortcuts.** In the keyboard shortcuts list, **Customize** lets you give any action new keys or take them
+  away: click +, press the keys. A key another action used moves over, and Graphite says which one. Changes are kept per
+  profile, on top of it, and can be undone one by one or all at once.
+
 ## [0.22.0] - 2026-12-18
 
 ### Added

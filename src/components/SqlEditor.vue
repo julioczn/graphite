@@ -141,6 +141,8 @@ const profileKeys = () => keymap.of([
   ...Object.entries(MOVED).flatMap(([a, run]) => bind(bindings.value[a as ActionId].own, run)),
   // Handled by the window: here they just mustn't do anything else (Alt+←).
   ...actionIds.filter((a) => ACTIONS[a].scope === 'app').flatMap((a) => bind(bindings.value[a].own, () => true)),
+  // Keys the user took away: they no longer do what they used to.
+  ...actionIds.flatMap((a) => bind(bindings.value[a].dropped, () => true)),
 ])
 
 // ClickHouse has no dedicated CodeMirror dialect; MySQL's (backticks) is closest.
