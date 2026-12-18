@@ -5,6 +5,8 @@ All notable changes to Graphite are listed here. Versions before 0.5.0 predate t
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-18
+
 ### Changed
 - The app is now built with Vite 8 (and its Vue plugin 6). Nothing changes in use.
 
@@ -428,7 +430,8 @@ First packaged release for Linux (AppImage and `.deb`): saved connections for SQ
 SQL editor with autocomplete, editable grid, manual transactions, schema/database picker, ER diagram, backup and
 restore, data export, history and saved queries.
 
-[Unreleased]: https://github.com/julioczn/graphite/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/julioczn/graphite/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/julioczn/graphite/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/julioczn/graphite/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/julioczn/graphite/compare/v0.21.2...v0.22.0
 [0.21.2]: https://github.com/julioczn/graphite/compare/v0.21.1...v0.21.2
