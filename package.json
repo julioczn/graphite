@@ -65,7 +65,7 @@
     "typescript": "~6.0.3",
     "vite": "^8.4.4",
     "vue": "^3.5.47",
-    "vue-tsc": "^3.4.0",
+    "vue-tsc": "^3.4.5",
     "wait-on": "^8.0.5"
   },
   "dependencies": {
